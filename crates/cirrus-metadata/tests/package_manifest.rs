@@ -11,7 +11,7 @@ use quick_xml::events::Event;
 
 #[test]
 fn to_xml_is_well_formed_and_parses() {
-    let pkg = PackageManifest::new("66.0")
+    let pkg = PackageManifest::new("68.0")
         .add(MetadataType::APEX_CLASS, ["Foo", "Bar"])
         .add(MetadataType::CUSTOM_OBJECT, ["Account__c"])
         .all(MetadataType::CUSTOM_TAB);
@@ -51,7 +51,7 @@ fn to_xml_is_well_formed_and_parses() {
                     } else if tag == "members" {
                         members.push(text);
                     } else if tag == "version" {
-                        assert_eq!(text, "66.0");
+                        assert_eq!(text, "68.0");
                         saw_version = true;
                     }
                 }
@@ -83,7 +83,7 @@ fn to_xml_handles_special_characters_safely() {
     // Member names with XML-reserved chars must be escaped — passing
     // the rendered output through quick-xml shouldn't fail on the
     // ampersand or angle brackets.
-    let pkg = PackageManifest::new("66.0").add(MetadataType::APEX_CLASS, ["A&B", "C<D>E"]);
+    let pkg = PackageManifest::new("68.0").add(MetadataType::APEX_CLASS, ["A&B", "C<D>E"]);
     let xml = pkg.to_xml();
     let mut reader = Reader::from_str(&xml);
     // Walk without panicking; that's the assertion.
@@ -112,7 +112,7 @@ fn empty_manifest_renders_minimal_valid_xml() {
 
 #[test]
 fn packaged_manifest_emits_full_name_before_types() {
-    let pkg = PackageManifest::new("66.0")
+    let pkg = PackageManifest::new("68.0")
         .full_name("MyManagedPkg")
         .add(MetadataType::APEX_CLASS, ["Foo"]);
 

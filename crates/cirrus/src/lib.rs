@@ -131,7 +131,7 @@ use std::time::Duration;
 pub struct ReadmeDoctests;
 
 /// Default Salesforce REST API version when the caller doesn't override it.
-pub const DEFAULT_API_VERSION: &str = "v66.0";
+pub const DEFAULT_API_VERSION: &str = "v68.0";
 
 /// Oldest API version a client can be built for.
 ///
@@ -393,7 +393,7 @@ impl Cirrus {
         CirrusBuilder::default()
     }
 
-    /// Returns the configured API version (e.g. `"v66.0"`).
+    /// Returns the configured API version (e.g. `"v68.0"`).
     pub fn api_version(&self) -> &str {
         &self.api_version
     }
@@ -1784,12 +1784,12 @@ impl CirrusBuilder {
         self
     }
 
-    /// Sets the Salesforce REST API version, e.g. `"v66.0"`. Defaults to
+    /// Sets the Salesforce REST API version, e.g. `"v68.0"`. Defaults to
     /// [`DEFAULT_API_VERSION`].
     ///
     /// Salesforce writes this URI segment as `vXX.X`, or as the alias
     /// `latest` to track the org's newest release. Anything else — the
-    /// bare `"66.0"` that [`ApiVersion::version`] carries, for instance
+    /// bare `"68.0"` that [`ApiVersion::version`] carries, for instance
     /// — is rejected by [`build`](Self::build) rather than turning every
     /// later call into a `NOT_FOUND`, and so is a version older than
     /// [`MIN_API_VERSION`].
@@ -2042,7 +2042,7 @@ impl CirrusBuilder {
     ///     .auth(auth)
     ///     .build_with_latest_version()
     ///     .await?;
-    /// // sf.api_version() now returns "v66.0" (or whatever the org's
+    /// // sf.api_version() now returns "v68.0" (or whatever the org's
     /// // highest is) rather than the SDK's compile-time default.
     /// # Ok(())
     /// # }
@@ -2150,10 +2150,10 @@ fn url_with_query<Q: Serialize + ?Sized>(url: &str, query: &Q) -> CirrusResult<S
 /// of a REST URI, `vXX.X` and the alias `latest`, and only a numbered
 /// version at or above [`MIN_API_VERSION`].
 ///
-/// The bare numeric form (`"66.0"`) is what `GET /services/data`
+/// The bare numeric form (`"68.0"`) is what `GET /services/data`
 /// reports in `ApiVersion::version`, and it is the mistake worth
 /// catching here: the SDK would happily build
-/// `/services/data/66.0/query` and every call would come back as a
+/// `/services/data/68.0/query` and every call would come back as a
 /// generic `NOT_FOUND` that never mentions the version. A number too
 /// long for `u32` is still a version segment and cannot be below the
 /// floor, so it passes.
@@ -2201,7 +2201,7 @@ mod tests {
     fn resolve_url_versioned_for_relative_path() {
         let sf = fixture("https://my.salesforce.com");
         let url = sf.resolve_url("limits");
-        assert_eq!(url, "https://my.salesforce.com/services/data/v66.0/limits");
+        assert_eq!(url, "https://my.salesforce.com/services/data/v68.0/limits");
     }
 
     #[test]
@@ -2210,7 +2210,7 @@ mod tests {
         let url = sf.resolve_url("sobjects/Account/001");
         assert_eq!(
             url,
-            "https://my.salesforce.com/services/data/v66.0/sobjects/Account/001"
+            "https://my.salesforce.com/services/data/v68.0/sobjects/Account/001"
         );
     }
 
@@ -2286,7 +2286,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             sf.resolve_url("limits"),
-            "http://my-org.my.salesforce.com/services/data/v66.0/limits"
+            "http://my-org.my.salesforce.com/services/data/v68.0/limits"
         );
     }
 
@@ -2355,7 +2355,7 @@ mod tests {
         }
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/limits"))
+            .and(path("/services/data/v68.0/limits"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
             .mount(&server)
             .await;
@@ -2363,7 +2363,7 @@ mod tests {
         // The variable is in effect: a stock client goes to the proxy.
         let stock = reqwest::Client::new();
         let err = stock
-            .get(format!("{}/services/data/v66.0/limits", server.uri()))
+            .get(format!("{}/services/data/v68.0/limits", server.uri()))
             .send()
             .await
             .unwrap_err();
@@ -2406,7 +2406,7 @@ mod tests {
         use wiremock::{Mock, MockServer, ResponseTemplate};
         let proxy = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/limits"))
+            .and(path("/services/data/v68.0/limits"))
             .and(wiremock::matchers::header("host", "sf.invalid"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
             .expect(1)
@@ -2512,9 +2512,9 @@ mod tests {
     fn build_rejects_a_version_segment_salesforce_would_not_recognize() {
         // SOURCE: https://developer.salesforce.com/docs/atlas.en-us.api_rest.meta/api_rest/resources_query.htm
         // "URI: /services/data/vXX.X/query?q=query" — the segment
-        // carries the `v`. `ApiVersion::version` reports "66.0"
+        // carries the `v`. `ApiVersion::version` reports "68.0"
         // without it, which is the value callers copy by mistake.
-        for bad in ["66.0", "v66", "V66.0", "vXX.X", ""] {
+        for bad in ["68.0", "v68", "V68.0", "vXX.X", ""] {
             let auth = Arc::new(StaticTokenAuth::new("tok", "https://my.salesforce.com"));
             let err = Cirrus::builder()
                 .auth(auth)
@@ -2615,7 +2615,7 @@ mod tests {
         async fn get_resolves_relative_path_as_versioned() {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .and(header("authorization", "Bearer tok"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
                 .mount(&server)
@@ -2664,7 +2664,7 @@ mod tests {
         async fn post_sends_json_body() {
             let server = MockServer::start().await;
             Mock::given(method("POST"))
-                .and(path("/services/data/v66.0/composite/batch"))
+                .and(path("/services/data/v68.0/composite/batch"))
                 .and(body_json(json!({"batchRequests": []})))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": []})))
                 .mount(&server)
@@ -2682,7 +2682,7 @@ mod tests {
         async fn put_sends_json_body() {
             let server = MockServer::start().await;
             Mock::given(method("PUT"))
-                .and(path("/services/data/v66.0/custom/resource"))
+                .and(path("/services/data/v68.0/custom/resource"))
                 .and(body_json(json!({"k": "v"})))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({"updated": true})))
                 .mount(&server)
@@ -2697,7 +2697,7 @@ mod tests {
         async fn patch_sends_json_body() {
             let server = MockServer::start().await;
             Mock::given(method("PATCH"))
-                .and(path("/services/data/v66.0/sobjects/Account/001"))
+                .and(path("/services/data/v68.0/sobjects/Account/001"))
                 .and(body_json(json!({"Name": "X"})))
                 .respond_with(ResponseTemplate::new(204))
                 .mount(&server)
@@ -2713,7 +2713,7 @@ mod tests {
         async fn delete_handles_204() {
             let server = MockServer::start().await;
             Mock::given(method("DELETE"))
-                .and(path("/services/data/v66.0/sobjects/Account/001"))
+                .and(path("/services/data/v68.0/sobjects/Account/001"))
                 .respond_with(ResponseTemplate::new(204))
                 .mount(&server)
                 .await;
@@ -2729,7 +2729,7 @@ mod tests {
             // provided in the request, the default value is TRUE."
             let server = MockServer::start().await;
             Mock::given(method("POST"))
-                .and(path("/services/data/v66.0/sobjects/Lead"))
+                .and(path("/services/data/v68.0/sobjects/Lead"))
                 .and(header("sforce-auto-assign", "FALSE"))
                 .and(header("authorization", "Bearer tok"))
                 .and(body_json(json!({"LastName": "Chen", "Company": "Initech"})))
@@ -2762,13 +2762,13 @@ mod tests {
             // Sforce-Limit-Info capture.
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/query"))
+                .and(path("/services/data/v68.0/query"))
                 .respond_with(ResponseTemplate::new(503))
                 .up_to_n_times(1)
                 .mount(&server)
                 .await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/query"))
+                .and(path("/services/data/v68.0/query"))
                 .and(header("sforce-query-options", "batchSize=200"))
                 .respond_with(
                     ResponseTemplate::new(200)
@@ -2872,7 +2872,7 @@ mod tests {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
                 .and(path(
-                    "/services/data/v66.0/sobjects/EventLogFile/0AT/LogFile",
+                    "/services/data/v68.0/sobjects/EventLogFile/0AT/LogFile",
                 ))
                 .respond_with(ResponseTemplate::new(503))
                 .up_to_n_times(1)
@@ -2880,7 +2880,7 @@ mod tests {
                 .await;
             Mock::given(method("GET"))
                 .and(path(
-                    "/services/data/v66.0/sobjects/EventLogFile/0AT/LogFile",
+                    "/services/data/v68.0/sobjects/EventLogFile/0AT/LogFile",
                 ))
                 .and(wiremock::matchers::query_param("x", "1"))
                 .and(header("accept", "text/csv"))
@@ -2957,7 +2957,7 @@ mod tests {
             // need to re-attach the bearer token.
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .and(header("authorization", "Bearer tok"))
                 .and(header("x-custom", "added-by-caller"))
                 .respond_with(ResponseTemplate::new(200))
@@ -3016,7 +3016,7 @@ mod tests {
             // header."
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .and(header("accept-encoding", "gzip"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
                 .expect(1)
@@ -3033,7 +3033,7 @@ mod tests {
         async fn redirects_surface_as_errors_instead_of_being_followed() {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(302).insert_header("Location", "/elsewhere"))
                 .expect(1)
                 .mount(&server)
@@ -3060,9 +3060,9 @@ mod tests {
             let token = "00D5f000000ABCD!AQcAQK_session_id";
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(200).set_body_string(format!(
-                    "<html>GET /services/data/v66.0/limits\nAuthorization: Bearer {token}</html>"
+                    "<html>GET /services/data/v68.0/limits\nAuthorization: Bearer {token}</html>"
                 )))
                 .mount(&server)
                 .await;
@@ -3090,9 +3090,9 @@ mod tests {
             let token = "00D5f000000ABCD!AQcAQK_session_id";
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(502).set_body_string(format!(
-                    "Bad Gateway\nGET /services/data/v66.0/limits\nAuthorization: Bearer {token}\n"
+                    "Bad Gateway\nGET /services/data/v68.0/limits\nAuthorization: Bearer {token}\n"
                 )))
                 .mount(&server)
                 .await;
@@ -3128,7 +3128,7 @@ mod tests {
             let token = "00Dxx0000001gER!AQEAQxxxx";
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(502).set_body_raw(
                     format!("<td>Bearer&nbsp;{token}</td> session={token}"),
                     "text/html",
@@ -3166,7 +3166,7 @@ mod tests {
             // chunks of a body that has already started arriving.
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(
                     ResponseTemplate::new(200)
                         .set_body_json(json!({"ok": true}))
@@ -3199,7 +3199,7 @@ mod tests {
             // here — into the log sink. The path stays for diagnostics.
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/tooling/executeAnonymous"))
+                .and(path("/services/data/v68.0/tooling/executeAnonymous"))
                 .respond_with(
                     ResponseTemplate::new(200)
                         .set_body_json(json!({"compiled": true, "success": true}))
@@ -3292,7 +3292,7 @@ mod tests {
         async fn a_success_body_over_the_cap_is_refused() {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(padded_json(4096)))
                 .mount(&server)
                 .await;
@@ -3321,7 +3321,7 @@ mod tests {
                 wire.len()
             );
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(
                     ResponseTemplate::new(503)
                         .insert_header("content-encoding", "gzip")
@@ -3353,7 +3353,7 @@ mod tests {
         async fn a_retried_response_with_an_inflating_body_does_not_block_the_retry() {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(
                     ResponseTemplate::new(503)
                         .insert_header("content-encoding", "gzip")
@@ -3364,7 +3364,7 @@ mod tests {
                 .mount(&server)
                 .await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
                 .expect(1)
                 .mount(&server)
@@ -3380,7 +3380,7 @@ mod tests {
         async fn raw_fetches_honor_the_cap() {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/jobs/query/750/results"))
+                .and(path("/services/data/v68.0/jobs/query/750/results"))
                 .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![b'a'; 4096]))
                 .mount(&server)
                 .await;
@@ -3411,7 +3411,7 @@ mod tests {
         async fn no_cap_lets_a_body_through_that_a_cap_refuses() {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(padded_json(2 << 20)))
                 .mount(&server)
                 .await;
@@ -3478,7 +3478,7 @@ mod tests {
             // take another long-running-request slot each time.
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(
                     ResponseTemplate::new(200)
                         .set_body_json(serde_json::json!({"ok": true}))
@@ -3507,7 +3507,7 @@ mod tests {
         async fn retry_read_timeouts_restores_replay_of_idempotent_reads() {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(
                     ResponseTemplate::new(200)
                         .set_body_json(serde_json::json!({"ok": true}))
@@ -3544,7 +3544,7 @@ mod tests {
             // spends requests inside its window.
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(503).insert_header("Retry-After", "120"))
                 .mount(&server)
                 .await;
@@ -3572,7 +3572,7 @@ mod tests {
             // own, so the caller who does needs the server's window.
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "60"))
                 .mount(&server)
                 .await;
@@ -3599,7 +3599,7 @@ mod tests {
             // caller even with retries enabled.
             let server = MockServer::start().await;
             Mock::given(method("POST"))
-                .and(path("/services/data/v66.0/sobjects/Account"))
+                .and(path("/services/data/v68.0/sobjects/Account"))
                 .respond_with(ResponseTemplate::new(503).insert_header("Retry-After", "30"))
                 .mount(&server)
                 .await;
@@ -3627,7 +3627,7 @@ mod tests {
         async fn an_error_without_retry_after_carries_no_hint() {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!([
                     {"errorCode": "NOT_FOUND", "message": "The requested resource does not exist"}
                 ])))
@@ -3654,7 +3654,7 @@ mod tests {
             let server = MockServer::start().await;
 
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(503))
                 .mount(&server)
                 .await;
@@ -3679,14 +3679,14 @@ mod tests {
             let server = MockServer::start().await;
 
             Mock::given(method("POST"))
-                .and(path("/services/data/v66.0/composite/sobjects/Account"))
+                .and(path("/services/data/v68.0/composite/sobjects/Account"))
                 .respond_with(ResponseTemplate::new(503))
                 .up_to_n_times(1)
                 .expect(1)
                 .mount(&server)
                 .await;
             Mock::given(method("POST"))
-                .and(path("/services/data/v66.0/composite/sobjects/Account"))
+                .and(path("/services/data/v68.0/composite/sobjects/Account"))
                 .respond_with(
                     ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})),
                 )
@@ -3718,13 +3718,13 @@ mod tests {
             // so we use `up_to_n_times` to scope the 429 mock to the
             // first two requests.
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(429))
                 .up_to_n_times(2)
                 .mount(&server)
                 .await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
                 .mount(&server)
                 .await;
@@ -3739,13 +3739,13 @@ mod tests {
             let server = MockServer::start().await;
 
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(503))
                 .up_to_n_times(1)
                 .mount(&server)
                 .await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
                 .mount(&server)
                 .await;
@@ -3761,7 +3761,7 @@ mod tests {
 
             // Default policy retries 3 times → 4 total attempts.
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(503).set_body_json(json!([{
                     "errorCode": "SERVER_UNAVAILABLE",
                     "message": "Service Unavailable"
@@ -3783,7 +3783,7 @@ mod tests {
             let server = MockServer::start().await;
 
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(404).set_body_json(json!([{
                     "errorCode": "NOT_FOUND",
                     "message": "not found"
@@ -3806,7 +3806,7 @@ mod tests {
             let server = MockServer::start().await;
 
             Mock::given(method("POST"))
-                .and(path("/services/data/v66.0/sobjects/Account"))
+                .and(path("/services/data/v68.0/sobjects/Account"))
                 .respond_with(ResponseTemplate::new(500).set_body_json(json!([{
                     "errorCode": "INTERNAL_ERROR",
                     "message": "boom"
@@ -3832,7 +3832,7 @@ mod tests {
             let server = MockServer::start().await;
 
             Mock::given(method("POST"))
-                .and(path("/services/data/v66.0/sobjects/Account"))
+                .and(path("/services/data/v68.0/sobjects/Account"))
                 .respond_with(ResponseTemplate::new(503))
                 .expect(1)
                 .mount(&server)
@@ -3851,13 +3851,13 @@ mod tests {
             let server = MockServer::start().await;
 
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(500))
                 .up_to_n_times(1)
                 .mount(&server)
                 .await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
                 .mount(&server)
                 .await;
@@ -3872,7 +3872,7 @@ mod tests {
             let server = MockServer::start().await;
 
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(429))
                 .expect(1)
                 .mount(&server)
@@ -3928,7 +3928,7 @@ mod tests {
             let server = MockServer::start().await;
 
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(
                     ResponseTemplate::new(200)
                         .set_body_json(json!({"ok": true}))
@@ -3954,7 +3954,7 @@ mod tests {
             let server = MockServer::start().await;
 
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(
                     ResponseTemplate::new(200)
                         .set_body_json(json!({"ok": true}))
@@ -3964,7 +3964,7 @@ mod tests {
                 .mount(&server)
                 .await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(
                     ResponseTemplate::new(200)
                         .set_body_json(json!({"ok": true}))
@@ -3989,7 +3989,7 @@ mod tests {
             // is never retried; the message text is illustrative.
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(
                     ResponseTemplate::new(403)
                         .set_body_json(json!([{
@@ -4018,7 +4018,7 @@ mod tests {
             // the last value in place.
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(
                     ResponseTemplate::new(503)
                         .insert_header("Sforce-Limit-Info", "api-usage=20/100"),
@@ -4027,7 +4027,7 @@ mod tests {
                 .mount(&server)
                 .await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
                 .mount(&server)
                 .await;
@@ -4045,7 +4045,7 @@ mod tests {
         async fn cloned_clients_share_the_last_limit_info() {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(
                     ResponseTemplate::new(200)
                         .set_body_json(json!({"ok": true}))
@@ -4055,7 +4055,7 @@ mod tests {
                 .mount(&server)
                 .await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(
                     ResponseTemplate::new(200)
                         .set_body_json(json!({"ok": true}))
@@ -4080,7 +4080,7 @@ mod tests {
             let server = MockServer::start().await;
 
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(
                     ResponseTemplate::new(200)
                         .set_body_json(json!({"ok": true}))
@@ -4104,13 +4104,13 @@ mod tests {
             let server = MockServer::start().await;
 
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "0"))
                 .up_to_n_times(1)
                 .mount(&server)
                 .await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
                 .mount(&server)
                 .await;
@@ -4134,7 +4134,7 @@ mod tests {
             let server = MockServer::start().await;
 
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(
                     ResponseTemplate::new(429)
                         .insert_header("Retry-After", "Thu, 01 Jan 2015 00:00:00 GMT"),
@@ -4143,7 +4143,7 @@ mod tests {
                 .mount(&server)
                 .await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
                 .mount(&server)
                 .await;
@@ -4279,7 +4279,7 @@ mod tests {
 
             // First request (Bearer old): 401. Second (Bearer new): 200.
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .and(header("authorization", "Bearer old"))
                 .respond_with(ResponseTemplate::new(401).set_body_json(json!([{
                     "errorCode": "INVALID_SESSION_ID",
@@ -4289,7 +4289,7 @@ mod tests {
                 .mount(&server)
                 .await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .and(header("authorization", "Bearer new"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
                 .expect(1)
@@ -4317,7 +4317,7 @@ mod tests {
             // answers, and as a third mint.
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .and(header("authorization", "Bearer t1"))
                 .respond_with(ResponseTemplate::new(401).set_body_json(json!([{
                     "errorCode": "INVALID_SESSION_ID",
@@ -4327,7 +4327,7 @@ mod tests {
                 .mount(&server)
                 .await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .and(header("authorization", "Bearer t2"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
                 .expect(1)
@@ -4357,7 +4357,7 @@ mod tests {
 
             // Pass 1 (Bearer old): 503 → transient retry → 401 → refresh.
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .and(header("authorization", "Bearer old"))
                 .respond_with(ResponseTemplate::new(503))
                 .up_to_n_times(1)
@@ -4365,7 +4365,7 @@ mod tests {
                 .mount(&server)
                 .await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .and(header("authorization", "Bearer old"))
                 .respond_with(ResponseTemplate::new(401).set_body_json(json!([{
                     "errorCode": "INVALID_SESSION_ID",
@@ -4376,7 +4376,7 @@ mod tests {
                 .await;
             // Pass 2 (Bearer new): 503 → transient retry → 200.
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .and(header("authorization", "Bearer new"))
                 .respond_with(ResponseTemplate::new(503))
                 .up_to_n_times(1)
@@ -4384,7 +4384,7 @@ mod tests {
                 .mount(&server)
                 .await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .and(header("authorization", "Bearer new"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
                 .expect(1)
@@ -4419,7 +4419,7 @@ mod tests {
             let server = MockServer::start().await;
 
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(401).set_body_json(json!([{
                     "errorCode": "INVALID_SESSION_ID",
                     "message": "..."
@@ -4445,7 +4445,7 @@ mod tests {
 
             // Both Bearer values get 401.
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(401).set_body_json(json!([{
                     "errorCode": "INVALID_SESSION_ID",
                     "message": "Session expired or invalid"
@@ -4472,7 +4472,7 @@ mod tests {
             let server = MockServer::start().await;
 
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(401).set_body_json(json!([{
                     "errorCode": "INSUFFICIENT_ACCESS",
                     "message": "..."
@@ -4526,7 +4526,7 @@ mod tests {
             let server = MockServer::start().await;
 
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/limits"))
+                .and(path("/services/data/v68.0/limits"))
                 .respond_with(ResponseTemplate::new(403).set_body_json(json!([{
                     "errorCode": "INSUFFICIENT_ACCESS",
                     "message": "..."
@@ -4551,7 +4551,7 @@ mod tests {
 /// trailing-slash, double-slash, and percent-encoding invariants that
 /// would otherwise be infinitely re-rediscoverable through targeted
 /// unit tests. The trailing-slash bug we hit during sObject CRUD
-/// (`.../v66.0//sobjects/...`) would have been caught by the no-double-
+/// (`.../v68.0//sobjects/...`) would have been caught by the no-double-
 /// slash property below.
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

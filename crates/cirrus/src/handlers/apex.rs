@@ -479,22 +479,22 @@ mod tests {
         // and reach the data API with the caller's bearer token.
         for candidate in [
             "..",
-            "../../services/data/v66.0/sobjects/Account/001xx000003DGb2",
-            "Cases/../../../services/data/v66.0/limits",
+            "../../services/data/v68.0/sobjects/Account/001xx000003DGb2",
+            "Cases/../../../services/data/v68.0/limits",
             "Cases/./comments",
             // Percent-encoded spellings normalize identically.
-            "%2e%2e/services/data/v66.0/limits",
+            "%2e%2e/services/data/v68.0/limits",
             "Cases/%2E%2E/comments",
             "Cases/.%2e/comments",
             "Cases/%2e/comments",
             // A backslash is a path separator for special schemes, so the
             // whole thing would otherwise pass as one segment.
-            "Cases\\..\\..\\..\\services/data/v66.0/sobjects/Account/001xx",
+            "Cases\\..\\..\\..\\services/data/v68.0/sobjects/Account/001xx",
             // Tab, LF and CR are stripped before dot segments are
             // resolved, so they can split a `..` in half.
-            "Cases/.\t./.\t./.\t./services/data/v66.0/limits",
-            "Cases/.\n./.\n./.\n./services/data/v66.0/limits",
-            "Cases/.\r./.\r./.\r./services/data/v66.0/limits",
+            "Cases/.\t./.\t./.\t./services/data/v68.0/limits",
+            "Cases/.\n./.\n./.\n./services/data/v68.0/limits",
+            "Cases/.\r./.\r./.\r./services/data/v68.0/limits",
             // C0 controls and spaces are trimmed off both ends of the URL
             // before dot segments resolve, so a trailing one puts a `..`
             // back after the per-segment check has seen something else.
@@ -639,9 +639,9 @@ mod tests {
         // returning a 404 that would surface as CirrusError::Api.
         let sf = fixture(server.uri());
         for candidate in [
-            "Cases/../../services/data/v66.0/sobjects/Account/001xx",
-            "Cases\\..\\..\\..\\services/data/v66.0/sobjects/Account/001xx",
-            "Cases/.\t./.\t./.\t./services/data/v66.0/limits",
+            "Cases/../../services/data/v68.0/sobjects/Account/001xx",
+            "Cases\\..\\..\\..\\services/data/v68.0/sobjects/Account/001xx",
+            "Cases/.\t./.\t./.\t./services/data/v68.0/limits",
             "Cases/..\u{0}",
             "..?",
         ] {
@@ -887,7 +887,7 @@ mod tests {
     async fn apex_get_targets_apexrest_path_without_version() {
         let server = MockServer::start().await;
 
-        // Note the URL: NO /services/data/v66.0/ prefix. Apex REST lives
+        // Note the URL: NO /services/data/v68.0/ prefix. Apex REST lives
         // outside the versioned tree.
         Mock::given(method("GET"))
             .and(path("/services/apexrest/MyEndpoint"))

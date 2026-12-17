@@ -59,11 +59,11 @@ async fn list_metadata_returns_file_properties_for_each_match() {
     let server = MockServer::start().await;
 
     Mock::given(method("POST"))
-        .and(path("/services/Soap/m/66.0"))
+        .and(path("/services/Soap/m/68.0"))
         .and(body_string_contains("<met:listMetadata>"))
         .and(body_string_contains("<met:type>ApexClass</met:type>"))
         .and(body_string_contains(
-            "<met:asOfVersion>66.0</met:asOfVersion>",
+            "<met:asOfVersion>68.0</met:asOfVersion>",
         ))
         .respond_with(xml_response(
             r#"<?xml version="1.0"?>
@@ -109,7 +109,7 @@ async fn list_metadata_returns_file_properties_for_each_match() {
                 type_name: "ApexClass".into(),
                 folder: None,
             }],
-            "66.0",
+            "68.0",
         )
         .await
         .unwrap();
@@ -153,7 +153,7 @@ async fn list_metadata_empty_results_deserialize_as_empty_vec() {
                 type_name: "CustomObject".into(),
                 folder: None,
             }],
-            "66.0",
+            "68.0",
         )
         .await
         .unwrap();
@@ -191,7 +191,7 @@ async fn list_metadata_emits_folder_for_folder_based_types() {
                 type_name: "Dashboard".into(),
                 folder: Some("SharedDashboards".into()),
             }],
-            "66.0",
+            "68.0",
         )
         .await
         .unwrap();
@@ -213,7 +213,7 @@ async fn list_metadata_rejects_more_than_three_queries() {
         })
         .collect();
 
-    let err = md.list_metadata(queries, "66.0").await.unwrap_err();
+    let err = md.list_metadata(queries, "68.0").await.unwrap_err();
     match err {
         MetadataError::InvalidArgument(msg) => {
             assert!(msg.contains("3"));
@@ -231,7 +231,7 @@ async fn list_metadata_rejects_empty_query_list() {
     let auth = Arc::new(StaticTokenAuth::new("tok", "https://x.example.com"));
     let md = MetadataClient::builder().auth(auth).build().unwrap();
 
-    let err = md.list_metadata(Vec::new(), "66.0").await.unwrap_err();
+    let err = md.list_metadata(Vec::new(), "68.0").await.unwrap_err();
     match err {
         MetadataError::InvalidArgument(msg) => {
             assert!(msg.contains("at least one"));
@@ -254,7 +254,7 @@ async fn describe_metadata_parses_object_catalog() {
     Mock::given(method("POST"))
         .and(body_string_contains("<met:describeMetadata>"))
         .and(body_string_contains(
-            "<met:asOfVersion>66.0</met:asOfVersion>",
+            "<met:asOfVersion>68.0</met:asOfVersion>",
         ))
         .respond_with(xml_response(
             r#"<?xml version="1.0"?>
@@ -297,7 +297,7 @@ async fn describe_metadata_parses_object_catalog() {
         .await;
 
     let md = client_against(&server);
-    let result = md.describe_metadata("66.0").await.unwrap();
+    let result = md.describe_metadata("68.0").await.unwrap();
     assert_eq!(result.metadata_objects.len(), 3);
     assert!(result.partial_save_allowed);
     assert!(!result.test_required);
@@ -416,7 +416,7 @@ async fn blank_string_elements_normalize_to_none() {
                 type_name: "ApexClass".into(),
                 folder: None,
             }],
-            "66.0",
+            "68.0",
         )
         .await
         .unwrap();

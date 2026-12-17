@@ -281,7 +281,7 @@ impl Cirrus {
     /// [`query`](Self::query) or [`query_all`](Self::query_all) call.
     ///
     /// The locator is an instance-relative path such as
-    /// `/services/data/v66.0/query/01g…-2000`; pass it through as
+    /// `/services/data/v68.0/query/01g…-2000`; pass it through as
     /// Salesforce returned it. The leading `/` is optional, and the same
     /// path as a fully-qualified URL on the session's instance is
     /// accepted too. Only the documented `query/{locator}`,
@@ -478,7 +478,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/query"))
+            .and(path("/services/data/v68.0/query"))
             .and(query_param("q", "SELECT Id, Name FROM Account LIMIT 1"))
             .and(header("authorization", "Bearer tok"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -510,7 +510,7 @@ mod tests {
         // Sforce-Query-Options: batchSize=1000"
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/query"))
+            .and(path("/services/data/v68.0/query"))
             .and(query_param("q", "SELECT Id FROM Account"))
             .and(header("Sforce-Query-Options", "batchSize=1000"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -537,7 +537,7 @@ mod tests {
     async fn query_all_with_options_sends_the_batch_size_header() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/queryAll"))
+            .and(path("/services/data/v68.0/queryAll"))
             .and(query_param("q", "SELECT Id FROM Account"))
             .and(header("Sforce-Query-Options", "batchSize=200"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -562,7 +562,7 @@ mod tests {
     async fn query_more_with_options_sends_the_batch_size_header() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/query/01gD0000002HU6KIAW-200"))
+            .and(path("/services/data/v68.0/query/01gD0000002HU6KIAW-200"))
             .and(header("Sforce-Query-Options", "batchSize=200"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "totalSize": 400,
@@ -575,7 +575,7 @@ mod tests {
 
         let sf = fixture(server.uri());
         sf.query_more_with_options(
-            "/services/data/v66.0/query/01gD0000002HU6KIAW-200",
+            "/services/data/v68.0/query/01gD0000002HU6KIAW-200",
             &crate::QueryOptions::new().batch_size(200),
         )
         .await
@@ -586,7 +586,7 @@ mod tests {
     async fn default_query_options_send_no_header() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/query"))
+            .and(path("/services/data/v68.0/query"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "totalSize": 0,
                 "done": true,
@@ -617,11 +617,11 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/query"))
+            .and(path("/services/data/v68.0/query"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "totalSize": 2500,
                 "done": false,
-                "nextRecordsUrl": "/services/data/v66.0/query/01gD0000002HU6KIAW-2000",
+                "nextRecordsUrl": "/services/data/v68.0/query/01gD0000002HU6KIAW-2000",
                 "records": []
             })))
             .mount(&server)
@@ -633,7 +633,7 @@ mod tests {
         assert_eq!(qr.total_size, 2500);
         assert_eq!(
             qr.next_records_url.as_deref(),
-            Some("/services/data/v66.0/query/01gD0000002HU6KIAW-2000")
+            Some("/services/data/v68.0/query/01gD0000002HU6KIAW-2000")
         );
     }
 
@@ -642,7 +642,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/queryAll"))
+            .and(path("/services/data/v68.0/queryAll"))
             .and(query_param(
                 "q",
                 "SELECT Id, IsDeleted FROM Account WHERE IsDeleted = TRUE",
@@ -670,13 +670,13 @@ mod tests {
     async fn query_more_follows_locator() {
         let server = MockServer::start().await;
 
-        // Locator carries v66.0 — this is what `nextRecordsUrl` returns
-        // after a v66.0 query. The client is built for v61.0 to pin that
+        // Locator carries v68.0 — this is what `nextRecordsUrl` returns
+        // after a v68.0 query. The client is built for v61.0 to pin that
         // the locator is followed as issued rather than rebuilt from the
         // client's version: the cursor belongs to the query that opened
         // it.
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/query/01gD0000002HU6KIAW-2000"))
+            .and(path("/services/data/v68.0/query/01gD0000002HU6KIAW-2000"))
             .and(header("authorization", "Bearer tok"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "totalSize": 2500,
@@ -702,7 +702,7 @@ mod tests {
             .build()
             .unwrap();
         let qr = sf
-            .query_more("/services/data/v66.0/query/01gD0000002HU6KIAW-2000")
+            .query_more("/services/data/v68.0/query/01gD0000002HU6KIAW-2000")
             .await
             .unwrap();
         assert!(qr.done);
@@ -714,7 +714,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/query/01gXXX-2000"))
+            .and(path("/services/data/v68.0/query/01gXXX-2000"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "totalSize": 0,
                 "done": true,
@@ -725,7 +725,7 @@ mod tests {
 
         let sf = fixture(server.uri());
         let qr = sf
-            .query_more("services/data/v66.0/query/01gXXX-2000")
+            .query_more("services/data/v68.0/query/01gXXX-2000")
             .await
             .unwrap();
         assert!(qr.done);
@@ -741,7 +741,7 @@ mod tests {
 
         Mock::given(method("GET"))
             .and(path(
-                "/services/data/v66.0/queryAll/01g5e00001AH2dOAAT-4000",
+                "/services/data/v68.0/queryAll/01g5e00001AH2dOAAT-4000",
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "totalSize": 0,
@@ -753,7 +753,7 @@ mod tests {
 
         let sf = fixture(server.uri());
         let qr = sf
-            .query_more("/services/data/v66.0/queryAll/01g5e00001AH2dOAAT-4000")
+            .query_more("/services/data/v68.0/queryAll/01g5e00001AH2dOAAT-4000")
             .await
             .unwrap();
         assert!(qr.done);
@@ -767,7 +767,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/query/01gD0000002HU6KIAW-2000"))
+            .and(path("/services/data/v68.0/query/01gD0000002HU6KIAW-2000"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "totalSize": 0,
                 "done": true,
@@ -778,7 +778,7 @@ mod tests {
 
         let sf = fixture(server.uri());
         let absolute = format!(
-            "{}/services/data/v66.0/query/01gD0000002HU6KIAW-2000",
+            "{}/services/data/v68.0/query/01gD0000002HU6KIAW-2000",
             server.uri()
         );
         let qr = sf.query_more(&absolute).await.unwrap();
@@ -795,7 +795,7 @@ mod tests {
         let sf = fixture(server.uri());
 
         let err = sf
-            .query_more("https://other.my.salesforce.com/services/data/v66.0/query/01gXXX-2000")
+            .query_more("https://other.my.salesforce.com/services/data/v68.0/query/01gXXX-2000")
             .await
             .unwrap_err();
         assert!(
@@ -824,17 +824,17 @@ mod tests {
         let sf = fixture(server.uri());
 
         for locator in [
-            "/services/data/v66.0/query?q=SELECT+Id,Email+FROM+Contact",
-            "/services/data/v66.0/query/01gXXX-2000?foo=bar",
-            "/services/data/v66.0/query/01gXXX-2000#frag",
-            "/services/data/v66.0/tooling/executeAnonymous/?anonymousBody=System.debug(1);",
-            "/services/data/v66.0/sobjects/Contact/003xx",
-            "/services/data/v66.0/query/01gXXX-2000/extra",
-            "/services/data/v66.0/query/..",
-            "/services/data/v66.0/query/%2e%2e",
-            "/services/data/v66.0/query/a\\b",
-            "/services/data/66.0/query/01gXXX-2000",
-            "/services/data/v66.0/query/",
+            "/services/data/v68.0/query?q=SELECT+Id,Email+FROM+Contact",
+            "/services/data/v68.0/query/01gXXX-2000?foo=bar",
+            "/services/data/v68.0/query/01gXXX-2000#frag",
+            "/services/data/v68.0/tooling/executeAnonymous/?anonymousBody=System.debug(1);",
+            "/services/data/v68.0/sobjects/Contact/003xx",
+            "/services/data/v68.0/query/01gXXX-2000/extra",
+            "/services/data/v68.0/query/..",
+            "/services/data/v68.0/query/%2e%2e",
+            "/services/data/v68.0/query/a\\b",
+            "/services/data/68.0/query/01gXXX-2000",
+            "/services/data/v68.0/query/",
             "",
         ] {
             let err = sf.query_more(locator).await.unwrap_err();
@@ -862,7 +862,7 @@ mod tests {
 
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/query"))
+            .and(path("/services/data/v68.0/query"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "totalSize": 1,
                 "done": true,
@@ -887,7 +887,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/query"))
+            .and(path("/services/data/v68.0/query"))
             .respond_with(ResponseTemplate::new(400).set_body_json(json!([{
                 "message": "unexpected token: SELECTT",
                 "errorCode": "MALFORMED_QUERY"
@@ -922,7 +922,7 @@ mod tests {
         let server = MockServer::start().await;
         for resource in ["query", "queryAll"] {
             Mock::given(method("GET"))
-                .and(path(format!("/services/data/v66.0/{resource}")))
+                .and(path(format!("/services/data/v68.0/{resource}")))
                 .and(query_param("q", SOQL))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                     "totalSize": 0,

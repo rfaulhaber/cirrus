@@ -170,8 +170,8 @@ pub struct ReadmeDoctests;
 /// Default Metadata API version when the caller doesn't override it.
 ///
 /// SOAP endpoint paths use bare version numbers without the `v` prefix
-/// (`/services/Soap/m/66.0`).
-pub const DEFAULT_API_VERSION: &str = "66.0";
+/// (`/services/Soap/m/68.0`).
+pub const DEFAULT_API_VERSION: &str = "68.0";
 
 /// Deadline for establishing a connection to the SOAP endpoint.
 ///
@@ -260,7 +260,7 @@ impl MetadataClient {
         MetadataClientBuilder::default()
     }
 
-    /// Returns the configured Metadata API version (e.g. `"66.0"`).
+    /// Returns the configured Metadata API version (e.g. `"68.0"`).
     pub fn api_version(&self) -> &str {
         &self.api_version
     }
@@ -283,7 +283,7 @@ impl MetadataClient {
     }
 
     /// Returns the fully-resolved SOAP endpoint URL for this client,
-    /// e.g. `https://my-org.my.salesforce.com/services/Soap/m/66.0`.
+    /// e.g. `https://my-org.my.salesforce.com/services/Soap/m/68.0`.
     ///
     /// The instance URL is read from the configured [`AuthSession`] on
     /// each call. Every session type this SDK ships keeps it fixed for
@@ -392,10 +392,10 @@ impl MetadataClientBuilder {
         self
     }
 
-    /// Sets the Metadata API version, e.g. `"66.0"`. Defaults to
+    /// Sets the Metadata API version, e.g. `"68.0"`. Defaults to
     /// [`DEFAULT_API_VERSION`]. SOAP endpoint paths use the bare
     /// `XX.X` number, so [`build`](Self::build) rejects the REST
-    /// client's `v66.0` form and anything else that is not
+    /// client's `v68.0` form and anything else that is not
     /// digits-dot-digits.
     pub fn api_version(mut self, version: impl Into<String>) -> Self {
         self.api_version = Some(version.into());
@@ -640,7 +640,7 @@ pub(crate) fn check_transport_security(
 /// Accepts the bare `XX.X` form the SOAP endpoint path uses.
 ///
 /// The REST client's `vXX.X` is the mistake worth catching: it would
-/// build `/services/Soap/m/v66.0`, a path the server does not serve, and
+/// build `/services/Soap/m/v68.0`, a path the server does not serve, and
 /// a value with path characters could address something outside
 /// `/services/Soap/m/` altogether.
 fn validate_api_version(version: &str) -> MetadataResult<()> {
@@ -680,7 +680,7 @@ mod tests {
         let md = MetadataClient::builder().auth(auth).build().unwrap();
         assert_eq!(
             md.endpoint_url(),
-            "https://my-org.my.salesforce.com/services/Soap/m/66.0"
+            "https://my-org.my.salesforce.com/services/Soap/m/68.0"
         );
     }
 
@@ -782,13 +782,13 @@ mod tests {
         }
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/services/Soap/m/66.0"))
+            .and(path("/services/Soap/m/68.0"))
             .respond_with(ResponseTemplate::new(200))
             .mount(&server)
             .await;
 
         let err = reqwest::Client::new()
-            .post(format!("{}/services/Soap/m/66.0", server.uri()))
+            .post(format!("{}/services/Soap/m/68.0", server.uri()))
             .send()
             .await
             .unwrap_err();

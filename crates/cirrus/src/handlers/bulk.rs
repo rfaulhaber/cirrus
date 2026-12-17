@@ -1067,7 +1067,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/jobs/ingest"))
+            .and(path("/services/data/v68.0/jobs/ingest"))
             .and(header("authorization", "Bearer tok"))
             .and(body_json(json!({
                 "object": "Account",
@@ -1114,7 +1114,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/jobs/ingest"))
+            .and(path("/services/data/v68.0/jobs/ingest"))
             .and(body_json(json!({ "operation": "consentImport" })))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "id": "750xx",
@@ -1127,7 +1127,7 @@ mod tests {
                 "concurrencyMode": "Parallel",
                 "contentType": "CSV",
                 "apiVersion": 60.0,
-                "contentUrl": "services/data/v66.0/jobs/ingest/750xx/batches",
+                "contentUrl": "services/data/v68.0/jobs/ingest/750xx/batches",
                 "lineEnding": "LF",
                 "columnDelimiter": "COMMA"
             })))
@@ -1152,7 +1152,7 @@ mod tests {
         assert_eq!(job.object, "");
         assert_eq!(
             job.content_url.as_deref(),
-            Some("services/data/v66.0/jobs/ingest/750xx/batches")
+            Some("services/data/v68.0/jobs/ingest/750xx/batches")
         );
     }
 
@@ -1217,7 +1217,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/jobs/ingest"))
+            .and(path("/services/data/v68.0/jobs/ingest"))
             .and(body_json(json!({
                 "object": "Account",
                 "operation": "upsert",
@@ -1249,7 +1249,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("PUT"))
-            .and(path("/services/data/v66.0/jobs/ingest/750xx/batches"))
+            .and(path("/services/data/v68.0/jobs/ingest/750xx/batches"))
             .and(header("content-type", "text/csv"))
             .and(header("authorization", "Bearer tok"))
             .and(body_bytes(b"Name\nAcme\nGlobex\n".to_vec()))
@@ -1273,7 +1273,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("PUT"))
-            .and(path("/services/data/v66.0/jobs/ingest/750xx/batches"))
+            .and(path("/services/data/v68.0/jobs/ingest/750xx/batches"))
             .respond_with(ResponseTemplate::new(503))
             .expect(1)
             .mount(&server)
@@ -1290,7 +1290,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("PATCH"))
-            .and(path("/services/data/v66.0/jobs/ingest/750xx"))
+            .and(path("/services/data/v68.0/jobs/ingest/750xx"))
             .and(body_json(json!({"state": "UploadComplete"})))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(state_change_response(
@@ -1315,7 +1315,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("PATCH"))
-            .and(path("/services/data/v66.0/jobs/ingest/750xx"))
+            .and(path("/services/data/v68.0/jobs/ingest/750xx"))
             .and(body_json(json!({"state": "Aborted"})))
             .respond_with(
                 ResponseTemplate::new(200)
@@ -1339,7 +1339,7 @@ mod tests {
         completed["totalProcessingTime"] = json!(2349);
 
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/jobs/ingest/750xx"))
+            .and(path("/services/data/v68.0/jobs/ingest/750xx"))
             .respond_with(ResponseTemplate::new(200).set_body_json(completed))
             .mount(&server)
             .await;
@@ -1356,7 +1356,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("DELETE"))
-            .and(path("/services/data/v66.0/jobs/ingest/750xx"))
+            .and(path("/services/data/v68.0/jobs/ingest/750xx"))
             .respond_with(ResponseTemplate::new(204))
             .mount(&server)
             .await;
@@ -1372,7 +1372,7 @@ mod tests {
         let csv = "sf__Id,sf__Created,Name\n001xx,true,Acme\n";
         Mock::given(method("GET"))
             .and(path(
-                "/services/data/v66.0/jobs/ingest/750xx/successfulResults",
+                "/services/data/v68.0/jobs/ingest/750xx/successfulResults",
             ))
             .and(header("accept", "text/csv"))
             .respond_with(
@@ -1399,7 +1399,7 @@ mod tests {
 
         let csv = "sf__Id,sf__Error,Name\n,REQUIRED_FIELD_MISSING:Name,\n";
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/jobs/ingest/750xx/failedResults"))
+            .and(path("/services/data/v68.0/jobs/ingest/750xx/failedResults"))
             .respond_with(ResponseTemplate::new(200).set_body_string(csv))
             .mount(&server)
             .await;
@@ -1421,7 +1421,7 @@ mod tests {
         let csv = "Name\nInitech\n";
         Mock::given(method("GET"))
             .and(path(
-                "/services/data/v66.0/jobs/ingest/750xx/unprocessedrecords",
+                "/services/data/v68.0/jobs/ingest/750xx/unprocessedrecords",
             ))
             .and(header("accept", "text/csv"))
             .respond_with(
@@ -1450,7 +1450,7 @@ mod tests {
 
         Mock::given(method("GET"))
             .and(path(
-                "/services/data/v66.0/jobs/ingest/missing/successfulResults",
+                "/services/data/v68.0/jobs/ingest/missing/successfulResults",
             ))
             .respond_with(ResponseTemplate::new(400).set_body_json(json!([{
                 "message": "InvalidJob: Bulk API job missing not found",
@@ -1502,7 +1502,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/jobs/query"))
+            .and(path("/services/data/v68.0/jobs/query"))
             .and(body_json(json!({
                 "query": "SELECT Id, Name FROM Account",
                 "operation": "query"
@@ -1536,7 +1536,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/jobs/query/750R0000000zlh9IAA"))
+            .and(path("/services/data/v68.0/jobs/query/750R0000000zlh9IAA"))
             .and(header("authorization", "Bearer tok"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "id": "750R0000000zlh9IAA",
@@ -1577,7 +1577,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("DELETE"))
-            .and(path("/services/data/v66.0/jobs/query/750R0000000zxnaIAA"))
+            .and(path("/services/data/v68.0/jobs/query/750R0000000zxnaIAA"))
             .and(header("authorization", "Bearer tok"))
             .respond_with(ResponseTemplate::new(204))
             .expect(1)
@@ -1600,7 +1600,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("DELETE"))
-            .and(path("/services/data/v66.0/jobs/query/750xx"))
+            .and(path("/services/data/v68.0/jobs/query/750xx"))
             .respond_with(ResponseTemplate::new(400).set_body_json(json!([{
                 "errorCode": "API_ERROR",
                 "message": "Error encountered when deleting the job because the job is not terminated"
@@ -1628,7 +1628,7 @@ mod tests {
         // was created. Currently, only text/csv is supported."
         let csv = "Id,Name\n001xx,Acme\n";
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/jobs/query/750xx/results"))
+            .and(path("/services/data/v68.0/jobs/query/750xx/results"))
             .and(header("accept", "text/csv"))
             .respond_with(
                 ResponseTemplate::new(200)
@@ -1658,7 +1658,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/jobs/query/750xx/results"))
+            .and(path("/services/data/v68.0/jobs/query/750xx/results"))
             .and(query_param("locator", "MTAwMA"))
             .respond_with(
                 ResponseTemplate::new(200)
@@ -1691,7 +1691,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/jobs/query/750xx/results"))
+            .and(path("/services/data/v68.0/jobs/query/750xx/results"))
             .respond_with(
                 ResponseTemplate::new(200)
                     .set_body_string("Id,Name\n001xx,Acme\n")
@@ -1726,7 +1726,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/jobs/query/750xx/results"))
+            .and(path("/services/data/v68.0/jobs/query/750xx/results"))
             .respond_with(
                 ResponseTemplate::new(200)
                     .set_body_string("Id\n")
@@ -1759,7 +1759,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/jobs/query/750xx/results"))
+            .and(path("/services/data/v68.0/jobs/query/750xx/results"))
             .respond_with(
                 ResponseTemplate::new(200)
                     .set_body_string("Id\n")
@@ -1786,7 +1786,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/jobs/query/750xx/results"))
+            .and(path("/services/data/v68.0/jobs/query/750xx/results"))
             .and(query_param("maxRecords", "10000"))
             .respond_with(
                 ResponseTemplate::new(200)
@@ -1809,7 +1809,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("PATCH"))
-            .and(path("/services/data/v66.0/jobs/query/750xx"))
+            .and(path("/services/data/v68.0/jobs/query/750xx"))
             .and(body_json(json!({"state": "Aborted"})))
             .respond_with(
                 ResponseTemplate::new(200)
@@ -1991,7 +1991,7 @@ mod tests {
         // https://developer.salesforce.com/docs/platform/api-asynch/guide/walkthrough-upload-multipart-data.html
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/jobs/ingest"))
+            .and(path("/services/data/v68.0/jobs/ingest"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "id": "7303gEXAMPLE4X2QAN",
                 "operation": "insert",
@@ -2075,7 +2075,7 @@ mod tests {
         // multipart request." The cap counts characters, not bytes.
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/jobs/ingest"))
+            .and(path("/services/data/v68.0/jobs/ingest"))
             .respond_with(
                 ResponseTemplate::new(200)
                     .set_body_json(ingest_job_response("750xx", "UploadComplete")),
@@ -2142,7 +2142,7 @@ mod tests {
         // attempt.
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/jobs/ingest"))
+            .and(path("/services/data/v68.0/jobs/ingest"))
             .respond_with(ResponseTemplate::new(502))
             .expect(1)
             .mount(&server)
@@ -2215,7 +2215,7 @@ mod tests {
         // a JobInfo in `Open` state carries `contentUrl`.
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/jobs/ingest"))
+            .and(path("/services/data/v68.0/jobs/ingest"))
             .and(query_param_is_missing("jobType"))
             .and(query_param_is_missing("isPkChunkingEnabled"))
             .and(query_param_is_missing("queryLocator"))
@@ -2231,9 +2231,9 @@ mod tests {
                     "state": "Open",
                     "concurrencyMode": "Parallel",
                     "contentType": "CSV",
-                    "apiVersion": 66.0,
+                    "apiVersion": 68.0,
                     "jobType": "V2Ingest",
-                    "contentUrl": "services/data/v66.0/jobs/ingest/750xx/batches",
+                    "contentUrl": "services/data/v68.0/jobs/ingest/750xx/batches",
                     "lineEnding": "LF",
                     "columnDelimiter": "COMMA"
                 }]
@@ -2259,10 +2259,10 @@ mod tests {
         assert_eq!(job.object, "Account");
         assert_eq!(job.state, BulkJobState::Open);
         assert_eq!(job.job_type, Some(BulkJobType::V2Ingest));
-        assert_eq!(job.api_version, 66.0);
+        assert_eq!(job.api_version, 68.0);
         assert_eq!(
             job.content_url.as_deref(),
-            Some("services/data/v66.0/jobs/ingest/750xx/batches")
+            Some("services/data/v68.0/jobs/ingest/750xx/batches")
         );
         assert_eq!(job.line_ending, Some(BulkLineEnding::LF));
         assert_eq!(job.column_delimiter, Some(BulkColumnDelimiter::Comma));
@@ -2274,7 +2274,7 @@ mod tests {
         // Parameters `isPkChunkingEnabled`, `jobType` and `queryLocator`.
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/jobs/ingest"))
+            .and(path("/services/data/v68.0/jobs/ingest"))
             .and(query_param("jobType", "V2Ingest"))
             .and(query_param("isPkChunkingEnabled", "true"))
             .and(query_param("queryLocator", "01gR0000000opRTIAY-2000"))
@@ -2304,14 +2304,14 @@ mod tests {
         // over, never the path.
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/jobs/query"))
+            .and(path("/services/data/v68.0/jobs/query"))
             .and(query_param_is_missing("queryLocator"))
             .respond_with(ResponseTemplate::new(200).set_body_json(query_job_listing_page()))
             .expect(1)
             .mount(&server)
             .await;
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/jobs/query"))
+            .and(path("/services/data/v68.0/jobs/query"))
             .and(query_param("queryLocator", "01gR0000000opRTIAY-2000"))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(json!({"done": true, "records": []})),
@@ -2360,7 +2360,7 @@ mod tests {
         // fields. One such job must not fail the whole listing.
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/jobs/query"))
+            .and(path("/services/data/v68.0/jobs/query"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "done": true,
                 "records": [{
@@ -2373,7 +2373,7 @@ mod tests {
                     "state": "Closed",
                     "concurrencyMode": "Parallel",
                     "contentType": "ZIP_CSV",
-                    "apiVersion": "66.0",
+                    "apiVersion": "68.0",
                     "jobType": "Classic"
                 }]
             })))
@@ -2392,7 +2392,7 @@ mod tests {
         assert!(!job.state.is_terminal());
         assert_eq!(job.job_type, Some(BulkJobType::Classic));
         assert_eq!(job.content_type, "ZIP_CSV");
-        assert_eq!(job.api_version, 66.0);
+        assert_eq!(job.api_version, 68.0);
         assert_eq!(job.line_ending, None);
         assert_eq!(job.column_delimiter, None);
     }
@@ -2405,7 +2405,7 @@ mod tests {
         // listing would end silently short, so it is an error instead.
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/jobs/ingest"))
+            .and(path("/services/data/v68.0/jobs/ingest"))
             .and(query_param("jobType", "V2Ingest"))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(json!({"done": false, "records": []})),
@@ -2413,12 +2413,12 @@ mod tests {
             .mount(&server)
             .await;
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/jobs/ingest"))
+            .and(path("/services/data/v68.0/jobs/ingest"))
             .and(query_param("jobType", "Classic"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "done": false,
                 "records": [],
-                "nextRecordsUrl": "/services/data/v66.0/jobs/ingest?page=2"
+                "nextRecordsUrl": "/services/data/v68.0/jobs/ingest?page=2"
             })))
             .mount(&server)
             .await;
@@ -2464,7 +2464,7 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path(
-                "/services/data/v66.0/jobs/query/750R0000000zxr8IAA/resultPages",
+                "/services/data/v68.0/jobs/query/750R0000000zxr8IAA/resultPages",
             ))
             .and(query_param_is_missing("locator"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -2483,7 +2483,7 @@ mod tests {
             .await;
         Mock::given(method("GET"))
             .and(path(
-                "/services/data/v66.0/jobs/query/750R0000000zxr8IAA/resultPages",
+                "/services/data/v68.0/jobs/query/750R0000000zxr8IAA/resultPages",
             ))
             .and(query_param("locator", "YcApWm4N"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -2546,12 +2546,12 @@ mod tests {
         // response spells it `nextRecordsUrl`. Both are read.
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/jobs/query/750xx/resultPages"))
+            .and(path("/services/data/v68.0/jobs/query/750xx/resultPages"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "resultPages": [
-                    {"resultUrl": "/services/data/v66.0/jobs/query/750xx/results?locator=aBcDeFg4N"}
+                    {"resultUrl": "/services/data/v68.0/jobs/query/750xx/results?locator=aBcDeFg4N"}
                 ],
-                "nextRecordUrl": "/services/data/v66.0/jobs/query/750xx/resultpages?locator=YcApWm4N",
+                "nextRecordUrl": "/services/data/v68.0/jobs/query/750xx/resultpages?locator=YcApWm4N",
                 "done": false
             })))
             .mount(&server)
@@ -2569,20 +2569,20 @@ mod tests {
         // listing short, so both are errors rather than silent gaps.
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/jobs/query/no-next/resultPages"))
+            .and(path("/services/data/v68.0/jobs/query/no-next/resultPages"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "resultPages": [
-                    {"resultUrl": "/services/data/v66.0/jobs/query/no-next/results?locator=aBcDeFg4N"}
+                    {"resultUrl": "/services/data/v68.0/jobs/query/no-next/results?locator=aBcDeFg4N"}
                 ],
                 "done": false
             })))
             .mount(&server)
             .await;
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/jobs/query/no-page/resultPages"))
+            .and(path("/services/data/v68.0/jobs/query/no-page/resultPages"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "resultPages": [
-                    {"resultUrl": "/services/data/v66.0/jobs/query/no-page/results"}
+                    {"resultUrl": "/services/data/v68.0/jobs/query/no-page/results"}
                 ],
                 "done": true
             })))

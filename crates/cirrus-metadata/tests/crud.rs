@@ -68,7 +68,7 @@ async fn create_metadata_returns_save_results_per_component() {
     let server = MockServer::start().await;
 
     Mock::given(method("POST"))
-        .and(path("/services/Soap/m/66.0"))
+        .and(path("/services/Soap/m/68.0"))
         .and(body_string_contains("<met:createMetadata>"))
         .and(body_string_contains(
             r#"<met:metadata xsi:type="met:CustomObject""#,
@@ -756,7 +756,7 @@ async fn mount_all_or_none_expectation(server: &MockServer, operation: &str, wit
             .await;
     }
     let mut positive = Mock::given(method("POST"))
-        .and(path("/services/Soap/m/66.0"))
+        .and(path("/services/Soap/m/68.0"))
         .and(body_string_contains(format!("<met:{operation}>")));
     if with_header {
         positive = positive.and(body_string_contains(ALL_OR_NONE_AFTER_SESSION));

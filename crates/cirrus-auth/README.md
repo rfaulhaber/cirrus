@@ -43,6 +43,8 @@ REST client.
 Flows Salesforce labels legacy or deprecated (username-password OAuth,
 SOAP login, etc.) are intentionally not supported.
 
+The consumer key, consumer secret and certificate these flows take come from an external client app or from a connected app, and the docs say "connected app" for either. Salesforce restricts creating connected apps as of Spring '26 and ends support for them in Summer '27, so a new integration starts from an external client app.
+
 ## `AuthSession`
 
 Every flow implements the same async trait:

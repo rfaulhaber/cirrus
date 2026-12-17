@@ -134,7 +134,7 @@ mod tests {
 
     #[test]
     fn a_bare_path_is_rooted_with_or_without_its_leading_slash() {
-        let want = "/services/data/v66.0/query/01gXXX-2000";
+        let want = "/services/data/v68.0/query/01gXXX-2000";
         assert_eq!(confine(INSTANCE, want, SHAPE).unwrap(), want);
         assert_eq!(confine(INSTANCE, &want[1..], SHAPE).unwrap(), want);
         assert_eq!(confine(INSTANCE, &format!("/{want}"), SHAPE).unwrap(), want);
@@ -142,7 +142,7 @@ mod tests {
 
     #[test]
     fn a_same_origin_url_is_reduced_to_its_path() {
-        let want = "/services/data/v66.0/query/01gXXX-2000";
+        let want = "/services/data/v68.0/query/01gXXX-2000";
         assert_eq!(
             confine(INSTANCE, &format!("{INSTANCE}{want}"), SHAPE).unwrap(),
             want
@@ -171,7 +171,7 @@ mod tests {
     fn the_error_names_the_expected_shape_and_never_the_value() {
         let err = confine(
             INSTANCE,
-            "/services/data/v66.0/sobjects/Contact/003SECRET",
+            "/services/data/v68.0/sobjects/Contact/003SECRET",
             SHAPE,
         )
         .unwrap_err();
@@ -182,7 +182,7 @@ mod tests {
         assert!(!err.contains("003SECRET"), "{err}");
         let err = confine(
             INSTANCE,
-            "/services/data/v66.0/query?q=SELECT+Email+FROM+Contact",
+            "/services/data/v68.0/query?q=SELECT+Email+FROM+Contact",
             SHAPE,
         )
         .unwrap_err();
@@ -191,11 +191,11 @@ mod tests {
 
     #[test]
     fn is_api_version_segment_wants_v_and_bare_digits() {
-        assert!(is_api_version_segment("v66.0"));
+        assert!(is_api_version_segment("v68.0"));
         assert!(is_api_version_segment("v9.0"));
-        assert!(!is_api_version_segment("66.0"));
-        assert!(!is_api_version_segment("v+66.0"));
-        assert!(!is_api_version_segment("v66"));
+        assert!(!is_api_version_segment("68.0"));
+        assert!(!is_api_version_segment("v+68.0"));
+        assert!(!is_api_version_segment("v68"));
         assert!(!is_api_version_segment("v66."));
         assert!(!is_api_version_segment("v.0"));
         assert!(!is_api_version_segment("latest"));
@@ -203,10 +203,10 @@ mod tests {
 
     #[test]
     fn api_version_number_reads_the_pair_and_orders_as_a_version() {
-        assert_eq!(api_version_number("v66.0"), Some((66, 0)));
+        assert_eq!(api_version_number("v68.0"), Some((68, 0)));
         assert_eq!(api_version_number("v041.10"), Some((41, 10)));
         assert_eq!(api_version_number("latest"), None);
-        assert_eq!(api_version_number("66.0"), None);
+        assert_eq!(api_version_number("68.0"), None);
         assert_eq!(api_version_number("v99999999999.0"), None);
         assert!(api_version_number("v41.0") > api_version_number("v40.9"));
         assert!(api_version_number("v9.0") < api_version_number("v41.0"));

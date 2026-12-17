@@ -231,7 +231,7 @@ impl SoapOperation for RetrieveOp {
         // fast with a useful message instead.
         if self.request.api_version.is_empty() {
             return Err(MetadataError::InvalidArgument(
-                "RetrieveRequest.api_version is required (e.g. \"66.0\")".into(),
+                "RetrieveRequest.api_version is required (e.g. \"68.0\")".into(),
             ));
         }
         // specificFiles is documented as usable only on its own: it
@@ -1238,10 +1238,10 @@ mod tests {
     #[test]
     fn retrieve_op_emits_unpackaged_manifest() {
         let req = RetrieveRequest {
-            api_version: "66.0".into(),
+            api_version: "68.0".into(),
             single_package: true,
             unpackaged: Some(
-                PackageManifest::new("66.0")
+                PackageManifest::new("68.0")
                     .add(MetadataType::APEX_CLASS, ["MyClass", "OtherClass"]),
             ),
             ..Default::default()
@@ -1249,14 +1249,14 @@ mod tests {
         let op = RetrieveOp { request: req };
         let body = op.render_body().unwrap();
         assert!(body.contains("<met:RetrieveRequest>"));
-        assert!(body.contains("<met:apiVersion>66.0</met:apiVersion>"));
+        assert!(body.contains("<met:apiVersion>68.0</met:apiVersion>"));
         assert!(body.contains("<met:singlePackage>true</met:singlePackage>"));
         assert!(body.contains("<met:unpackaged>"));
         assert!(body.contains("<met:types>"));
         assert!(body.contains("<met:members>MyClass</met:members>"));
         assert!(body.contains("<met:members>OtherClass</met:members>"));
         assert!(body.contains("<met:name>ApexClass</met:name>"));
-        assert!(body.contains("<met:version>66.0</met:version>"));
+        assert!(body.contains("<met:version>68.0</met:version>"));
     }
 
     /// `singlePackage` is always sent on a retrieve, so `false` is
@@ -1264,7 +1264,7 @@ mod tests {
     #[test]
     fn retrieve_op_renders_single_package_false() {
         let req = RetrieveRequest {
-            api_version: "66.0".into(),
+            api_version: "68.0".into(),
             single_package: false,
             ..Default::default()
         };
@@ -1272,7 +1272,7 @@ mod tests {
         assert_eq!(
             body,
             "<met:RetrieveRequest>\
-             <met:apiVersion>66.0</met:apiVersion>\
+             <met:apiVersion>68.0</met:apiVersion>\
              <met:singlePackage>false</met:singlePackage>\
              </met:RetrieveRequest>"
         );
@@ -1281,7 +1281,7 @@ mod tests {
     #[test]
     fn retrieve_op_escapes_specific_files() {
         let req = RetrieveRequest {
-            api_version: "66.0".into(),
+            api_version: "68.0".into(),
             single_package: true,
             specific_files: vec!["a<b>c".into()],
             ..Default::default()
@@ -1299,7 +1299,7 @@ mod tests {
         // The Default-derived single_package is false, so this is the
         // shape `..Default::default()` produces.
         let req = RetrieveRequest {
-            api_version: "66.0".into(),
+            api_version: "68.0".into(),
             specific_files: vec!["unpackaged/classes/MyClass.cls".into()],
             ..Default::default()
         };
@@ -1314,7 +1314,7 @@ mod tests {
     #[test]
     fn retrieve_op_rejects_specific_files_alongside_package_names() {
         let req = RetrieveRequest {
-            api_version: "66.0".into(),
+            api_version: "68.0".into(),
             single_package: true,
             package_names: vec!["MyManagedPackage".into()],
             specific_files: vec!["unpackaged/classes/MyClass.cls".into()],
@@ -1331,7 +1331,7 @@ mod tests {
         // The coupling is one-directional: packageNames on its own is
         // the ordinary packaged-retrieve shape.
         let req = RetrieveRequest {
-            api_version: "66.0".into(),
+            api_version: "68.0".into(),
             package_names: vec!["MyManagedPackage".into()],
             ..Default::default()
         };

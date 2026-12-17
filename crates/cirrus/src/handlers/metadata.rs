@@ -815,7 +815,7 @@ mod tests {
     fn check_status_with_details_example() -> serde_json::Value {
         json!({
             "id": "0Afxx00000000lWCAQ",
-            "url": "https://host/services/data/v66.0/metadata/deployRequest/0Afxx00000000lWCAQ?includeDetails=true",
+            "url": "https://host/services/data/v68.0/metadata/deployRequest/0Afxx00000000lWCAQ?includeDetails=true",
             "deployResult": {
                 "checkOnly": false,
                 "ignoreWarnings": false,
@@ -889,7 +889,7 @@ mod tests {
         // `name="file"; filename="deploy.zip"` / `Content-Type:
         // application/zip` holding the zip.
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/metadata/deployRequest"))
+            .and(path("/services/data/v68.0/metadata/deployRequest"))
             .and(header("authorization", "Bearer tok"))
             .and(header_regex(
                 "content-type",
@@ -996,7 +996,7 @@ mod tests {
 
         Mock::given(method("GET"))
             .and(path(
-                "/services/data/v66.0/metadata/deployRequest/0Afxx00000000lWCAQ",
+                "/services/data/v68.0/metadata/deployRequest/0Afxx00000000lWCAQ",
             ))
             .and(query_param("includeDetails", "true"))
             .respond_with(
@@ -1044,12 +1044,12 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path(
-                "/services/data/v66.0/metadata/deployRequest/0Afxx00000000lWCAQ",
+                "/services/data/v68.0/metadata/deployRequest/0Afxx00000000lWCAQ",
             ))
             .and(query_param_is_missing("includeDetails"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "id": "0Afxx00000000lWCAQ",
-                "url": "https://host/services/data/v66.0/metadata/deployRequest/0Afxx00000000lWCAQ",
+                "url": "https://host/services/data/v68.0/metadata/deployRequest/0Afxx00000000lWCAQ",
                 "deployResult": {
                     "checkOnly": false,
                     "ignoreWarnings": false,
@@ -1319,14 +1319,14 @@ mod tests {
 
         Mock::given(method("PATCH"))
             .and(path(
-                "/services/data/v66.0/metadata/deployRequest/0Afxx00000000lWCAQ",
+                "/services/data/v68.0/metadata/deployRequest/0Afxx00000000lWCAQ",
             ))
             .and(body_json(json!({
                 "deployResult": { "status": "Canceling" }
             })))
             .respond_with(ResponseTemplate::new(202).set_body_json(json!({
                 "id": "0Afxx00000000lWCAQ",
-                "url": "https://host/services/data/v66.0/metadata/deployRequest/0Afxx00000000lWCAQ",
+                "url": "https://host/services/data/v68.0/metadata/deployRequest/0Afxx00000000lWCAQ",
                 "deployResult": {
                     "checkOnly": false,
                     "ignoreWarnings": false,
@@ -1387,7 +1387,7 @@ mod tests {
 
         Mock::given(method("POST"))
             .and(path(
-                "/services/data/v66.0/metadata/deployRequest/0Afxx00000000lWCAQ",
+                "/services/data/v68.0/metadata/deployRequest/0Afxx00000000lWCAQ",
             ))
             .and(body_json(json!({
                 "validatedDeployRequestId": "0Afxx00000000lWCAQ"
@@ -1395,7 +1395,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(201).set_body_json(json!({
                 "validatedDeployRequestId": "0Afxx00000000lWCAQ",
                 "id": "0Afxx00000000lWMEM",
-                "url": "https://host/services/data/v66.0/metadata/deployRequest/0Afxx00000000lWMEM",
+                "url": "https://host/services/data/v68.0/metadata/deployRequest/0Afxx00000000lWMEM",
                 "deployOptions": {
                     "allowMissingFiles": false,
                     "autoUpdatePackage": false,
@@ -1435,7 +1435,7 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path(
-                "/services/data/v66.0/metadata/deployRequest/0Afxx99999999999",
+                "/services/data/v68.0/metadata/deployRequest/0Afxx99999999999",
             ))
             .respond_with(ResponseTemplate::new(404).set_body_json(json!([{
                 "errorCode": "NOT_FOUND",
@@ -1464,7 +1464,7 @@ mod tests {
     async fn deploy_surfaces_salesforce_error_array() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/metadata/deployRequest"))
+            .and(path("/services/data/v68.0/metadata/deployRequest"))
             .and(body_string_contains(r#"name="json""#))
             .and(body_string_contains(
                 r#"name="file"; filename="deploy.zip""#,

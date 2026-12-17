@@ -119,11 +119,11 @@ mod tests {
     #[test]
     fn api_version_number_parses_major_minor() {
         let v = crate::ApiVersion {
-            label: "Spring '26".into(),
-            url: "/services/data/v66.0".into(),
-            version: "66.0".into(),
+            label: "Winter '27".into(),
+            url: "/services/data/v68.0".into(),
+            version: "68.0".into(),
         };
-        assert_eq!(v.version_number(), Some((66, 0)));
+        assert_eq!(v.version_number(), Some((68, 0)));
     }
 
     #[test]
@@ -176,11 +176,11 @@ mod tests {
             }
             .version_number()
         };
-        assert_eq!(parse("66.0"), Some((66, 0)));
-        assert_eq!(parse("+66.0"), None);
-        assert_eq!(parse("66.+0"), None);
-        assert_eq!(parse(" 66.0"), None);
-        assert_eq!(parse("66."), None);
+        assert_eq!(parse("68.0"), Some((68, 0)));
+        assert_eq!(parse("+68.0"), None);
+        assert_eq!(parse("68.+0"), None);
+        assert_eq!(parse(" 68.0"), None);
+        assert_eq!(parse("68."), None);
         assert_eq!(parse(".0"), None);
     }
 
@@ -198,9 +198,9 @@ mod tests {
                 version: "not-a-version".into(),
             },
             crate::ApiVersion {
-                label: "Spring '26".into(),
-                url: "/services/data/v66.0".into(),
-                version: "66.0".into(),
+                label: "Winter '27".into(),
+                url: "/services/data/v68.0".into(),
+                version: "68.0".into(),
             },
             crate::ApiVersion {
                 label: "y".into(),
@@ -209,7 +209,7 @@ mod tests {
             },
         ];
         let latest = crate::ApiVersion::latest(&versions).unwrap();
-        assert_eq!(latest.version, "66.0");
+        assert_eq!(latest.version, "68.0");
     }
 
     #[test]
@@ -306,8 +306,8 @@ mod tests {
     #[tokio::test]
     async fn build_with_latest_version_never_installs_a_version_build_would_refuse() {
         // `u32::from_str` accepts a leading `+`, so a gateway or mock that
-        // answers `"+66.0"` would otherwise be installed as the path
-        // segment `v+66.0`, which `build()` refuses for a configured
+        // answers `"+68.0"` would otherwise be installed as the path
+        // segment `v+68.0`, which `build()` refuses for a configured
         // version and which turns every later call into an opaque
         // NOT_FOUND.
         let server = MockServer::start().await;
@@ -315,7 +315,7 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/services/data"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
-                {"label": "x", "url": "/services/data/v66.0", "version": "+66.0"}
+                {"label": "x", "url": "/services/data/v68.0", "version": "+68.0"}
             ])))
             .mount(&server)
             .await;
@@ -346,7 +346,7 @@ mod tests {
             .and(path("/services/data"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
                 {"label": "Winter '24", "url": "/services/data/v59.0", "version": "59.0"},
-                {"label": "Spring '26", "url": "/services/data/v66.0", "version": "66.0"},
+                {"label": "Winter '27", "url": "/services/data/v68.0", "version": "68.0"},
                 {"label": "Summer '25", "url": "/services/data/v64.0", "version": "64.0"}
             ])))
             .mount(&server)
@@ -356,7 +356,7 @@ mod tests {
         let sf = Cirrus::builder().auth(auth).build().unwrap();
 
         let latest = sf.latest_api_version().await.unwrap();
-        assert_eq!(latest, "v66.0");
+        assert_eq!(latest, "v68.0");
     }
 
     #[tokio::test]
@@ -397,7 +397,7 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/services/data"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
-                {"label": "Spring '26", "url": "/services/data/v66.0", "version": "66.0"},
+                {"label": "Winter '27", "url": "/services/data/v68.0", "version": "68.0"},
                 {"label": "Winter '24", "url": "/services/data/v59.0", "version": "59.0"}
             ])))
             .mount(&server)
@@ -409,9 +409,9 @@ mod tests {
             .build_with_latest_version()
             .await
             .unwrap();
-        assert_eq!(sf.api_version(), "v66.0");
+        assert_eq!(sf.api_version(), "v68.0");
         // URL resolution now uses the discovered version.
         let url = sf.resolve_url("limits");
-        assert!(url.contains("/v66.0/limits"), "expected v66.0 in {url}");
+        assert!(url.contains("/v68.0/limits"), "expected v68.0 in {url}");
     }
 }

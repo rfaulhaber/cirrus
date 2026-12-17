@@ -78,7 +78,7 @@ pub struct QueryResult<R> {
 /// }
 ///
 /// let hit: Hit = serde_json::from_value(serde_json::json!({
-///     "attributes": {"type": "Account", "url": "/services/data/v66.0/sobjects/Account/001xx"},
+///     "attributes": {"type": "Account", "url": "/services/data/v68.0/sobjects/Account/001xx"},
 ///     "Id": "001xx"
 /// })).unwrap();
 /// assert_eq!(hit.attributes.sobject_type, "Account");
@@ -1131,7 +1131,7 @@ pub struct EventLogFileRecord {
     #[serde(rename = "EventType")]
     pub event_type: String,
     /// Instance-relative URL of the CSV log payload, e.g.
-    /// `/services/data/v66.0/sobjects/EventLogFile/0AT.../LogFile`.
+    /// `/services/data/v68.0/sobjects/EventLogFile/0AT.../LogFile`.
     /// Pass to [`crate::handlers::event_monitoring::EventMonitoringHandler::download_url`]
     /// directly.
     #[serde(rename = "LogFile")]
@@ -1174,7 +1174,7 @@ pub struct EventLogFileRecord {
     #[serde(rename = "LogFileFieldTypes", default)]
     pub log_file_field_types: Option<String>,
     /// API version the log file was written for, from the record's
-    /// `ApiVersion` field (a `double` on the object, so `66.0`). `None`
+    /// `ApiVersion` field (a `double` on the object, so `68.0`). `None`
     /// when the SELECT clause didn't ask for it.
     #[serde(rename = "ApiVersion", default)]
     pub api_version: Option<f64>,
@@ -1185,7 +1185,7 @@ pub struct EventLogFileRecord {
 pub struct ApiVersion {
     /// Human-readable label, e.g. `"Winter '24"`.
     pub label: String,
-    /// URL prefix for endpoints in this version, e.g. `"/services/data/v66.0"`.
+    /// URL prefix for endpoints in this version, e.g. `"/services/data/v68.0"`.
     pub url: String,
     /// Numeric version string, e.g. `"60.0"`.
     pub version: String,
@@ -1864,9 +1864,9 @@ mod tests {
                 "undeletable": true,
                 "updateable": true,
                 "urls": {
-                    "sobject": "/services/data/v66.0/sobjects/Account",
-                    "describe": "/services/data/v66.0/sobjects/Account/describe",
-                    "rowTemplate": "/services/data/v66.0/sobjects/Account/{ID}"
+                    "sobject": "/services/data/v68.0/sobjects/Account",
+                    "describe": "/services/data/v68.0/sobjects/Account/describe",
+                    "rowTemplate": "/services/data/v68.0/sobjects/Account/{ID}"
                 }
             }]
         })
@@ -2013,7 +2013,7 @@ mod tests {
         json!({
             "totalSize": 1500,
             "done": false,
-            "nextRecordsUrl": "/services/data/v66.0/query/01g...-2000",
+            "nextRecordsUrl": "/services/data/v68.0/query/01g...-2000",
             "records": []
         })
     }
@@ -2248,7 +2248,7 @@ mod tests {
         assert!(!qr.done);
         assert_eq!(
             qr.next_records_url.as_deref(),
-            Some("/services/data/v66.0/query/01g...-2000")
+            Some("/services/data/v68.0/query/01g...-2000")
         );
     }
 
@@ -2418,7 +2418,7 @@ mod tests {
         assert_eq!(dg.sobjects[0].key_prefix.as_deref(), Some("001"));
         assert_eq!(
             dg.sobjects[0].urls.get("describe").map(String::as_str),
-            Some("/services/data/v66.0/sobjects/Account/describe")
+            Some("/services/data/v68.0/sobjects/Account/describe")
         );
     }
 
@@ -2450,14 +2450,14 @@ mod tests {
                 {
                     "attributes": {
                         "type": "Account",
-                        "url": "/services/data/v66.0/sobjects/Account/001xx"
+                        "url": "/services/data/v68.0/sobjects/Account/001xx"
                     },
                     "Id": "001xx"
                 },
                 {
                     "attributes": {
                         "type": "Contact",
-                        "url": "/services/data/v66.0/sobjects/Contact/003yy"
+                        "url": "/services/data/v68.0/sobjects/Contact/003yy"
                     },
                     "Id": "003yy"
                 }
@@ -3177,7 +3177,7 @@ mod tests {
         let body = json!({
             "compositeResponse": [{
                 "body": {"id": "001xx", "success": true, "errors": []},
-                "httpHeaders": {"Location": "/services/data/v66.0/sobjects/Account/001xx"},
+                "httpHeaders": {"Location": "/services/data/v68.0/sobjects/Account/001xx"},
                 "httpStatusCode": 201,
                 "referenceId": "x"
             }]
@@ -3191,7 +3191,7 @@ mod tests {
         assert!(headers.get("LOCATION").is_some());
         assert_eq!(
             headers.get("location").and_then(|v| v.to_str().ok()),
-            Some("/services/data/v66.0/sobjects/Account/001xx")
+            Some("/services/data/v68.0/sobjects/Account/001xx")
         );
     }
 
@@ -3476,7 +3476,7 @@ mod tests {
         assert_eq!(written["totalSize"], 1500);
         assert_eq!(
             written["nextRecordsUrl"],
-            "/services/data/v66.0/query/01g...-2000"
+            "/services/data/v68.0/query/01g...-2000"
         );
         assert_eq!(written, fixture);
 
@@ -3497,7 +3497,7 @@ mod tests {
             "searchRecords": [{
                 "attributes": {
                     "type": "Account",
-                    "url": "/services/data/v66.0/sobjects/Account/001xx"
+                    "url": "/services/data/v68.0/sobjects/Account/001xx"
                 },
                 "Id": "001xx"
             }],
@@ -3685,7 +3685,7 @@ mod tests {
                 "state": "Closed",
                 "concurrencyMode": "Parallel",
                 "contentType": "ZIP_CSV",
-                "apiVersion": "66.0",
+                "apiVersion": "68.0",
                 "jobType": "Classic"
             }]
         }))
@@ -3693,12 +3693,12 @@ mod tests {
 
         let written = serde_json::to_value(&list).unwrap();
         let record = &written["records"][0];
-        assert_eq!(record["apiVersion"], 66.0);
+        assert_eq!(record["apiVersion"], 68.0);
         assert_eq!(record["jobType"], "Classic");
         assert_eq!(record["concurrencyMode"], "Parallel");
 
         let back: BulkJobList = serde_json::from_value(written).unwrap();
-        assert_eq!(back.records[0].api_version, 66.0);
+        assert_eq!(back.records[0].api_version, 68.0);
         assert_eq!(back.records[0].job_type, Some(BulkJobType::Classic));
         assert!(back.done);
     }
