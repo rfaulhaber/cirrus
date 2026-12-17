@@ -119,6 +119,22 @@ pub enum AuthError {
         returned: String,
     },
 
+    /// A flow holding a [`DpopKey`](crate::DpopKey) was issued a token that
+    /// is not DPoP-bound.
+    ///
+    /// The token request carried a proof, but the endpoint answered with a
+    /// `token_type` other than `DPoP`, or with none. The token is not
+    /// bound to the key, so proofs would not authenticate it, and the
+    /// flow fails rather than fall back to sending it as a bearer token.
+    #[error("token endpoint issued a {returned:?} token where a DPoP-bound token was required")]
+    TokenTypeMismatch {
+        /// The `token_type` the flow requires: `DPoP`.
+        expected: &'static str,
+        /// The `token_type` the endpoint returned, or `None` when the
+        /// response carried none.
+        returned: Option<String>,
+    },
+
     /// The token endpoint answered non-2xx with a body that is not the
     /// RFC 6749 §5.2 error shape — typically a proxy or gateway page
     /// rather than Salesforce.
@@ -246,6 +262,10 @@ impl AuthError {
                 configured: configured.clone(),
                 returned: returned.clone(),
             },
+            Self::TokenTypeMismatch { expected, returned } => Self::TokenTypeMismatch {
+                expected,
+                returned: returned.clone(),
+            },
             Self::UnexpectedResponse { status } => Self::UnexpectedResponse { status: *status },
             Self::ResponseTooLarge { status, limit } => Self::ResponseTooLarge {
                 status: *status,
@@ -359,6 +379,35 @@ mod tests {
             .is_transient()
         );
         assert!(!AuthError::Other("token mint task panicked".into()).is_transient());
+    }
+
+    #[test]
+    fn token_type_mismatch_names_what_the_endpoint_issued() {
+        let err = AuthError::TokenTypeMismatch {
+            expected: "DPoP",
+            returned: Some("Bearer".to_string()),
+        };
+        assert_eq!(
+            err.to_string(),
+            "token endpoint issued a Some(\"Bearer\") token where a DPoP-bound token was required"
+        );
+        assert!(!err.is_transient());
+        assert!(matches!(
+            err.clone_for_waiter(),
+            AuthError::TokenTypeMismatch { expected: "DPoP", returned: Some(ref returned) }
+                if returned == "Bearer"
+        ));
+        assert!(matches!(
+            AuthError::TokenTypeMismatch {
+                expected: "DPoP",
+                returned: None,
+            }
+            .clone_for_waiter(),
+            AuthError::TokenTypeMismatch {
+                expected: "DPoP",
+                returned: None,
+            }
+        ));
     }
 
     #[test]

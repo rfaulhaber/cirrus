@@ -9,6 +9,7 @@
 //! [`crate::jwt`], [`crate::refresh`], etc. constructs the form body;
 //! [`exchange`] handles the rest.
 
+use crate::dpop::{DPOP_HEADER, DPOP_NONCE_HEADER, DpopKey};
 use crate::error::{AuthError, AuthResult};
 use crate::transport::{CollectBodyError, collect_body};
 use base64::Engine;
@@ -130,11 +131,13 @@ pub(super) struct TokenResponse {
     /// Experience Cloud site ID, for the same case.
     #[serde(default)]
     pub(super) sfdc_site_id: Option<String>,
-    /// Always `"Bearer"` for the OAuth 2.0 flows Salesforce exposes.
-    /// Parsed defensively so a future divergence wouldn't break the
-    /// deserializer; not propagated onto session structs.
+    /// `"Bearer"`, or `"DPoP"` for a token bound to the key that signed
+    /// the request's proof. [`exchange`] checks it when the request carried
+    /// a proof and accepts only `DPoP`; a request without one takes
+    /// whatever is returned. Parsed defensively so an absent or unfamiliar
+    /// value never breaks the deserializer; not propagated onto session
+    /// structs.
     #[serde(default)]
-    #[allow(dead_code)]
     pub(super) token_type: Option<String>,
 }
 
@@ -515,6 +518,15 @@ impl std::fmt::Debug for ClientAuth<'_> {
 /// intermediary rather than Salesforce.
 pub(crate) const TOKEN_RESPONSE_BODY_CAP: usize = 64 * 1024;
 
+/// The `token_type` of a DPoP-bound access token.
+const DPOP_TOKEN_TYPE: &str = "DPoP";
+
+/// Whether a token-endpoint error is the DPoP nonce challenge (RFC 9449
+/// §8): a 400 whose OAuth `error` is `use_dpop_nonce`.
+pub(crate) fn is_use_dpop_nonce(status: u16, error: &str) -> bool {
+    status == 400 && error == "use_dpop_nonce"
+}
+
 /// Retries after the first token request, and the pause before each.
 ///
 /// A mint therefore takes at most three request timeouts plus 750 ms. The
@@ -564,15 +576,32 @@ fn status_is_retryable(status: u16) -> bool {
 /// over [`TOKEN_RESPONSE_BODY_CAP`] decoded bytes is refused as
 /// [`AuthError::ResponseTooLarge`]; on a 429 or 5xx a replay-safe grant
 /// retries it first, exactly as it would the status alone.
+///
+/// With a `dpop` key every attempt carries a freshly signed proof for the
+/// token endpoint, and the `DPoP-Nonce` of every response is recorded on
+/// the key before its body is read. A `400 use_dpop_nonce` answer that
+/// carries a nonce is re-sent once with it, for every grant and outside
+/// both `replay` and [`TOKEN_REQUEST_BACKOFF`]: the challenge consumes
+/// nothing, so the retry is neither a replay nor a transport retry, and
+/// the transport budget is as large after it as before. A second
+/// challenge, or one without a nonce, surfaces as [`AuthError::OAuth`]. A
+/// 2xx whose `token_type` is not `DPoP` (ASCII case aside) is refused as
+/// [`AuthError::TokenTypeMismatch`], so a flow never hands back a bearer
+/// token it was configured to bind. Without a key no proof is sent and any
+/// `token_type` is accepted.
 pub(super) async fn exchange(
     http: &reqwest::Client,
     login_url: &str,
     body: &[(&str, &str)],
     client_auth: ClientAuth<'_>,
     replay: GrantReplay,
+    dpop: Option<&DpopKey>,
 ) -> AuthResult<TokenResponse> {
     let url = format!("{login_url}/services/oauth2/token");
+    // The proofs' `htu`; a flow without a key never parses it.
+    let proof_url = dpop.map(|_| reqwest::Url::parse(&url)).transpose()?;
     let mut attempt = 0usize;
+    let mut nonce_retried = false;
     let (status, content_type, bytes) = loop {
         // `None` once the budget is spent: the attempt below is the last.
         let backoff = TOKEN_REQUEST_BACKOFF.get(attempt).copied();
@@ -583,6 +612,15 @@ pub(super) async fn exchange(
                 client_id,
                 client_secret,
             } => request.basic_auth(client_id, Some(client_secret)),
+        };
+        // A proof is single-use, so each attempt signs its own, with
+        // whatever nonce the key holds by then.
+        let request = match dpop.zip(proof_url.as_ref()) {
+            Some((key, proof_url)) => request.header(
+                DPOP_HEADER,
+                key.proof(&reqwest::Method::POST, proof_url, None)?,
+            ),
+            None => request,
         };
         let response = match (request.send().await, backoff) {
             (Ok(response), _) => response,
@@ -598,6 +636,13 @@ pub(super) async fn exchange(
                 continue;
             }
             (Err(e), _) => return Err(e.into()),
+        };
+        let nonce_issued = match dpop {
+            Some(key) => {
+                key.observe_nonce_from(response.headers());
+                response.headers().contains_key(DPOP_NONCE_HEADER)
+            }
+            None => false,
         };
         let status = response.status().as_u16();
         let content_type = response
@@ -660,6 +705,26 @@ pub(super) async fn exchange(
             attempt += 1;
             continue;
         }
+        // Wire-shape provenance: the challenge does not consume the grant.
+        // In the 2026-12-17 live probe
+        // (`results-required-2026-12-17T22-32-15-051Z.json`) a challenged
+        // authorization code and a challenged rotating refresh token both
+        // redeemed on the retry, which is why it applies to the one-shot
+        // grants too. Token exchange was not exercised; it is assumed to
+        // behave the same. Without a nonce in the answer there is nothing
+        // new to retry with.
+        if nonce_issued
+            && !nonce_retried
+            && serde_json::from_slice::<OAuthErrorResponse>(&bytes)
+                .is_ok_and(|err| is_use_dpop_nonce(status, &err.error))
+        {
+            tracing::debug!(
+                target: "cirrus_auth::token_endpoint",
+                "token endpoint challenged for a DPoP nonce; retrying with it",
+            );
+            nonce_retried = true;
+            continue;
+        }
         break (status, content_type, bytes);
     };
 
@@ -683,7 +748,20 @@ pub(super) async fn exchange(
         return Err(AuthError::UnexpectedResponse { status });
     }
 
-    serde_json::from_slice::<TokenResponse>(&bytes).map_err(AuthError::Serialization)
+    let token =
+        serde_json::from_slice::<TokenResponse>(&bytes).map_err(AuthError::Serialization)?;
+    if dpop.is_some()
+        && !token
+            .token_type
+            .as_deref()
+            .is_some_and(|token_type| token_type.eq_ignore_ascii_case(DPOP_TOKEN_TYPE))
+    {
+        return Err(AuthError::TokenTypeMismatch {
+            expected: DPOP_TOKEN_TYPE,
+            returned: token.token_type,
+        });
+    }
+    Ok(token)
 }
 
 /// Validates that a token response's `instance_url` matches the value the
@@ -867,6 +945,7 @@ mod tests {
             &[("grant_type", "client_credentials")],
             ClientAuth::Form,
             GrantReplay::Safe,
+            None,
         )
         .await
         .unwrap();
@@ -881,6 +960,7 @@ mod tests {
             &[("grant_type", "client_credentials")],
             ClientAuth::Form,
             GrantReplay::Safe,
+            None,
         )
         .await
         .unwrap();
@@ -898,6 +978,7 @@ mod tests {
             &[("grant_type", "client_credentials")],
             ClientAuth::Form,
             GrantReplay::Safe,
+            None,
         )
         .await
         .unwrap_err();
@@ -919,6 +1000,7 @@ mod tests {
             &[("grant_type", "refresh_token")],
             ClientAuth::Form,
             GrantReplay::Never,
+            None,
         )
         .await
         .unwrap_err();
@@ -953,6 +1035,7 @@ mod tests {
             &[("grant_type", "client_credentials")],
             ClientAuth::Form,
             GrantReplay::Safe,
+            None,
         )
         .await
         .unwrap_err();
@@ -990,6 +1073,7 @@ mod tests {
             &[("grant_type", "refresh_token")],
             ClientAuth::Form,
             GrantReplay::Never,
+            None,
         )
         .await
         .unwrap_err();
@@ -1036,6 +1120,7 @@ mod tests {
             &[("grant_type", "client_credentials")],
             ClientAuth::Form,
             GrantReplay::Safe,
+            None,
         )
         .await
         .unwrap();
@@ -1054,6 +1139,7 @@ mod tests {
             &[("grant_type", "client_credentials")],
             ClientAuth::Form,
             GrantReplay::Safe,
+            None,
         )
         .await
         .unwrap_err();
@@ -1089,6 +1175,7 @@ mod tests {
             &[("grant_type", "client_credentials")],
             ClientAuth::Form,
             GrantReplay::Safe,
+            None,
         )
         .await
         .unwrap_err();
@@ -1132,6 +1219,7 @@ mod tests {
                 client_secret: "MyClientSecret",
             },
             GrantReplay::Safe,
+            None,
         )
         .await
         .unwrap();
@@ -1182,6 +1270,7 @@ mod tests {
             ],
             ClientAuth::Form,
             GrantReplay::Never,
+            None,
         )
         .await
         .unwrap();
@@ -1314,9 +1403,16 @@ mod tests {
             .mount(&server)
             .await;
         let http = token_client_builder().build().unwrap();
-        let err = exchange(&http, &server.uri(), form, client_auth, GrantReplay::Safe)
-            .await
-            .unwrap_err();
+        let err = exchange(
+            &http,
+            &server.uri(),
+            form,
+            client_auth,
+            GrantReplay::Safe,
+            None,
+        )
+        .await
+        .unwrap_err();
         match err {
             AuthError::OAuth {
                 error_description: Some(description),
@@ -1367,6 +1463,429 @@ mod tests {
         assert!(description.chars().count() <= 300, "{}", description.len());
         assert!(description.starts_with("éééé"), "{description}");
         assert!(description.ends_with("..."), "{description}");
+    }
+
+    // The DPoP tests stub the answers a "Require DPoP" app gave the live
+    // probe (`results-required-2026-12-17T22-11-26-496Z.json`): a proof
+    // without the nonce is answered `400 use_dpop_nonce` with the nonce in
+    // a `DPoP-Nonce` header, and an issued token is `token_type: "DPoP"`.
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Throwaway test-only key. No security value.
+    const DPOP_EC_PEM: &[u8] = include_bytes!("../tests/fixtures/test_ec_p256_key.pem");
+
+    fn dpop_key() -> DpopKey {
+        DpopKey::from_pem_bytes(DPOP_EC_PEM).unwrap()
+    }
+
+    fn dpop_key_with_nonce(nonce: &'static str) -> DpopKey {
+        let key = dpop_key();
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            DPOP_NONCE_HEADER,
+            reqwest::header::HeaderValue::from_static(nonce),
+        );
+        key.observe_nonce_from(&headers);
+        key
+    }
+
+    fn nonce_challenge_body() -> serde_json::Value {
+        serde_json::json!({
+            "error": "use_dpop_nonce",
+            "error_description": "authorization server requires nonce in DPoP proof",
+        })
+    }
+
+    fn nonce_challenge() -> wiremock::ResponseTemplate {
+        wiremock::ResponseTemplate::new(400)
+            .insert_header(DPOP_NONCE_HEADER, "n1")
+            .set_body_json(nonce_challenge_body())
+    }
+
+    fn token_answer(token_type: Option<&str>) -> wiremock::ResponseTemplate {
+        let mut body = serde_json::json!({
+            "access_token": "00DXX!ACCESS",
+            "instance_url": "https://my-org.my.salesforce.com",
+        });
+        if let Some(token_type) = token_type {
+            body["token_type"] = token_type.into();
+        }
+        wiremock::ResponseTemplate::new(200).set_body_json(body)
+    }
+
+    fn dpop_token() -> wiremock::ResponseTemplate {
+        token_answer(Some("DPoP"))
+    }
+
+    /// Answers each request with the next canned response, repeating the
+    /// last for any extra hit.
+    struct SequencedResponder {
+        hits: AtomicUsize,
+        responses: Vec<wiremock::ResponseTemplate>,
+    }
+
+    impl wiremock::Respond for SequencedResponder {
+        fn respond(&self, _: &wiremock::Request) -> wiremock::ResponseTemplate {
+            let idx = self.hits.fetch_add(1, Ordering::SeqCst);
+            let i = idx.min(self.responses.len().saturating_sub(1));
+            self.responses[i].clone()
+        }
+    }
+
+    async fn mount_sequence(
+        server: &wiremock::MockServer,
+        responses: Vec<wiremock::ResponseTemplate>,
+    ) {
+        use wiremock::Mock;
+        use wiremock::matchers::{method, path};
+        Mock::given(method("POST"))
+            .and(path("/services/oauth2/token"))
+            .respond_with(SequencedResponder {
+                hits: AtomicUsize::new(0),
+                responses,
+            })
+            .mount(server)
+            .await;
+    }
+
+    async fn dpop_exchange(
+        server: &wiremock::MockServer,
+        replay: GrantReplay,
+        key: &DpopKey,
+    ) -> AuthResult<TokenResponse> {
+        let http = token_client_builder().build().unwrap();
+        exchange(
+            &http,
+            &server.uri(),
+            &[("grant_type", "client_credentials")],
+            ClientAuth::Form,
+            replay,
+            Some(key),
+        )
+        .await
+    }
+
+    /// The claims of the proof a recorded request carried.
+    fn proof_claims(request: &wiremock::Request) -> serde_json::Value {
+        let proof = request
+            .headers
+            .get(DPOP_HEADER)
+            .expect("request carries a DPoP header")
+            .to_str()
+            .unwrap();
+        crate::test_support::decode_jwt_segment(proof.split('.').nth(1).unwrap())
+    }
+
+    #[test]
+    fn use_dpop_nonce_is_a_challenge_only_as_a_400() {
+        assert!(is_use_dpop_nonce(400, "use_dpop_nonce"));
+        assert!(!is_use_dpop_nonce(401, "use_dpop_nonce"));
+        assert!(!is_use_dpop_nonce(400, "invalid_grant"));
+    }
+
+    #[tokio::test]
+    async fn dpop_exchange_answers_the_nonce_challenge_once() {
+        let server = wiremock::MockServer::start().await;
+        mount_sequence(&server, vec![nonce_challenge(), dpop_token()]).await;
+        let key = dpop_key();
+        let token = dpop_exchange(&server, GrantReplay::Safe, &key)
+            .await
+            .unwrap();
+        assert_eq!(token.access_token, "00DXX!ACCESS");
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(proof_claims(&requests[0]).get("nonce"), None);
+        assert_eq!(proof_claims(&requests[1])["nonce"], "n1");
+    }
+
+    #[tokio::test]
+    async fn dpop_exchange_sends_the_cached_nonce_up_front() {
+        let server = wiremock::MockServer::start().await;
+        mount_sequence(&server, vec![dpop_token()]).await;
+        let key = dpop_key_with_nonce("n1");
+        dpop_exchange(&server, GrantReplay::Safe, &key)
+            .await
+            .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(proof_claims(&requests[0])["nonce"], "n1");
+    }
+
+    #[tokio::test]
+    async fn dpop_nonce_retry_applies_to_one_shot_grants() {
+        // A challenged authorization code or rotating refresh token still
+        // redeems on the retry, so the challenge is not a replay.
+        let server = wiremock::MockServer::start().await;
+        mount_sequence(&server, vec![nonce_challenge(), dpop_token()]).await;
+        let key = dpop_key();
+        dpop_exchange(&server, GrantReplay::Never, &key)
+            .await
+            .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(proof_claims(&requests[1])["nonce"], "n1");
+    }
+
+    #[tokio::test]
+    async fn use_dpop_nonce_without_a_nonce_header_is_not_retried() {
+        // Nothing new to send, so a retry would repeat the request that
+        // was just refused.
+        let server = wiremock::MockServer::start().await;
+        mount_sequence(
+            &server,
+            vec![wiremock::ResponseTemplate::new(400).set_body_json(nonce_challenge_body())],
+        )
+        .await;
+        let key = dpop_key();
+        let err = dpop_exchange(&server, GrantReplay::Safe, &key)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, AuthError::OAuth { ref error, .. } if error == "use_dpop_nonce"),
+            "{err:?}"
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        assert_eq!(key.nonce(), None);
+    }
+
+    #[tokio::test]
+    async fn second_challenge_surfaces_as_oauth_error() {
+        let server = wiremock::MockServer::start().await;
+        mount_sequence(&server, vec![nonce_challenge(), nonce_challenge()]).await;
+        let key = dpop_key();
+        let err = dpop_exchange(&server, GrantReplay::Safe, &key)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, AuthError::OAuth { ref error, .. } if error == "use_dpop_nonce"),
+            "{err:?}"
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn nonce_retry_failure_surfaces_the_retry_error() {
+        let server = wiremock::MockServer::start().await;
+        mount_sequence(
+            &server,
+            vec![
+                nonce_challenge(),
+                wiremock::ResponseTemplate::new(400)
+                    .set_body_json(serde_json::json!({ "error": "invalid_grant" })),
+            ],
+        )
+        .await;
+        let key = dpop_key();
+        let err = dpop_exchange(&server, GrantReplay::Safe, &key)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, AuthError::OAuth { ref error, .. } if error == "invalid_grant"),
+            "{err:?}"
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn nonce_on_a_success_replaces_the_cache() {
+        let server = wiremock::MockServer::start().await;
+        mount_sequence(
+            &server,
+            vec![dpop_token().insert_header(DPOP_NONCE_HEADER, "n2")],
+        )
+        .await;
+        let key = dpop_key_with_nonce("n1");
+        dpop_exchange(&server, GrantReplay::Safe, &key)
+            .await
+            .unwrap();
+        assert_eq!(key.nonce().as_deref(), Some("n2"));
+    }
+
+    #[tokio::test]
+    async fn nonce_retry_is_outside_the_backoff_budget() {
+        // The budget allows two transport retries; the nonce retry is one
+        // more request on top, even when the challenge arrives after the
+        // budget is spent.
+        let service_unavailable = || wiremock::ResponseTemplate::new(503);
+
+        let server = wiremock::MockServer::start().await;
+        mount_sequence(
+            &server,
+            vec![service_unavailable(), nonce_challenge(), dpop_token()],
+        )
+        .await;
+        let key = dpop_key();
+        dpop_exchange(&server, GrantReplay::Safe, &key)
+            .await
+            .unwrap();
+        assert_eq!(server.received_requests().await.unwrap().len(), 3);
+
+        let server = wiremock::MockServer::start().await;
+        mount_sequence(
+            &server,
+            vec![
+                service_unavailable(),
+                service_unavailable(),
+                nonce_challenge(),
+                dpop_token(),
+            ],
+        )
+        .await;
+        let key = dpop_key();
+        dpop_exchange(&server, GrantReplay::Safe, &key)
+            .await
+            .unwrap();
+        assert_eq!(server.received_requests().await.unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn nonce_retry_leaves_the_whole_backoff_budget() {
+        let server = wiremock::MockServer::start().await;
+        mount_sequence(
+            &server,
+            vec![
+                nonce_challenge(),
+                wiremock::ResponseTemplate::new(503),
+                wiremock::ResponseTemplate::new(503),
+                dpop_token(),
+            ],
+        )
+        .await;
+        let key = dpop_key();
+        dpop_exchange(&server, GrantReplay::Safe, &key)
+            .await
+            .unwrap();
+        assert_eq!(server.received_requests().await.unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn every_attempt_signs_a_fresh_proof() {
+        let server = wiremock::MockServer::start().await;
+        mount_sequence(
+            &server,
+            vec![wiremock::ResponseTemplate::new(503), dpop_token()],
+        )
+        .await;
+        let key = dpop_key();
+        dpop_exchange(&server, GrantReplay::Safe, &key)
+            .await
+            .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_ne!(
+            proof_claims(&requests[0])["jti"],
+            proof_claims(&requests[1])["jti"]
+        );
+    }
+
+    #[tokio::test]
+    async fn dpop_exchange_refuses_a_bearer_token_type() {
+        let server = wiremock::MockServer::start().await;
+        mount_sequence(&server, vec![token_answer(Some("Bearer"))]).await;
+        let key = dpop_key();
+        let err = dpop_exchange(&server, GrantReplay::Safe, &key)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                AuthError::TokenTypeMismatch {
+                    expected: "DPoP",
+                    returned: Some(ref returned),
+                } if returned == "Bearer"
+            ),
+            "{err:?}"
+        );
+
+        let server = wiremock::MockServer::start().await;
+        mount_sequence(&server, vec![token_answer(None)]).await;
+        let err = dpop_exchange(&server, GrantReplay::Safe, &key)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                AuthError::TokenTypeMismatch {
+                    expected: "DPoP",
+                    returned: None,
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn dpop_exchange_accepts_the_token_type_in_any_case() {
+        let server = wiremock::MockServer::start().await;
+        mount_sequence(&server, vec![token_answer(Some("dpop"))]).await;
+        let key = dpop_key();
+        dpop_exchange(&server, GrantReplay::Safe, &key)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn proof_htu_is_the_token_endpoint() {
+        let server = wiremock::MockServer::start().await;
+        mount_sequence(&server, vec![dpop_token()]).await;
+        let key = dpop_key();
+        dpop_exchange(&server, GrantReplay::Safe, &key)
+            .await
+            .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        let claims = proof_claims(&requests[0]);
+        assert_eq!(claims["htm"], "POST");
+        assert_eq!(
+            claims["htu"],
+            format!("{}/services/oauth2/token", server.uri())
+        );
+    }
+
+    #[tokio::test]
+    async fn no_key_sends_no_dpop_header() {
+        let server = wiremock::MockServer::start().await;
+        mount_sequence(&server, vec![token_answer(Some("Bearer"))]).await;
+        let http = token_client_builder().build().unwrap();
+        exchange(
+            &http,
+            &server.uri(),
+            &[("grant_type", "client_credentials")],
+            ClientAuth::Form,
+            GrantReplay::Safe,
+            None,
+        )
+        .await
+        .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(
+            requests[0].headers.get(DPOP_HEADER).is_none(),
+            "{:?}",
+            requests[0].headers
+        );
+    }
+
+    #[tokio::test]
+    async fn a_nonce_challenge_without_a_key_is_an_oauth_error() {
+        let server = wiremock::MockServer::start().await;
+        mount_sequence(&server, vec![nonce_challenge(), dpop_token()]).await;
+        let http = token_client_builder().build().unwrap();
+        let err = exchange(
+            &http,
+            &server.uri(),
+            &[("grant_type", "client_credentials")],
+            ClientAuth::Form,
+            GrantReplay::Safe,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, AuthError::OAuth { ref error, .. } if error == "use_dpop_nonce"),
+            "{err:?}"
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 
     // SOURCE: https://help.salesforce.com/s/articleView?id=xcloud.remoteaccess_revoke_token.htm&type=5
@@ -1597,6 +2116,7 @@ mod tests {
             &[("grant_type", "refresh_token")],
             ClientAuth::Form,
             GrantReplay::Never,
+            None,
         )
         .await
         .unwrap_err();

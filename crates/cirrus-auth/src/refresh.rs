@@ -332,6 +332,7 @@ impl MintConfig {
             &body,
             client_auth,
             GrantReplay::Never,
+            None,
         )
         .await?;
 

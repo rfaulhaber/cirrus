@@ -166,6 +166,7 @@ impl ClientCredentialsAuth {
             &body,
             client_auth,
             GrantReplay::Safe,
+            None,
         )
         .await?;
         check_instance_url(&self.instance_url, &token)?;
