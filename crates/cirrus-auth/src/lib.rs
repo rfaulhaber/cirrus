@@ -222,6 +222,36 @@ pub trait AuthSession: Send + Sync {
         // bind a different name.
         let _ = stale_token;
     }
+
+    /// The key this session's access tokens are bound to, or `None` when
+    /// they are plain bearer tokens.
+    ///
+    /// With `Some`, the token [`access_token`](Self::access_token) returns
+    /// is DPoP-bound (RFC 9449): a client sends it as
+    /// `Authorization: DPoP <token>` together with a fresh proof from
+    /// [`DpopKey::proof`] on every request, and Salesforce refuses the
+    /// token without one.
+    ///
+    /// A resource server never issues a nonce. The nonce a proof carries
+    /// is the one the token endpoint issued to this key, which the key
+    /// records. When a resource server answers `INVALID_AUTH_HEADER`, a
+    /// client calls [`DpopKey::clear_nonce`], [`invalidate`](Self::invalidate)s
+    /// the token and retries once with the token the next `access_token`
+    /// call returns, because that mint learns the nonce again.
+    ///
+    /// The default is `None`. A custom session that holds DPoP-bound
+    /// tokens must override it, or its clients send those tokens as bearer
+    /// tokens.
+    //
+    // Wire-shape provenance: the resource server's behavior is observed,
+    // not documented. In the 2026-12-17 live probe
+    // (`results-required-2026-12-17T22-11-26-496Z.json`, `rest.dpop.no-nonce`
+    // and `rest.dpop.token-endpoint-nonce`) a REST proof without a nonce
+    // got `401 INVALID_AUTH_HEADER` with no `DPoP-Nonce` header, and the
+    // token endpoint's nonce for the key was accepted.
+    fn dpop(&self) -> Option<&DpopKey> {
+        None
+    }
 }
 
 /// `Arc<dyn AuthSession>` — the shape stored inside the client.

@@ -142,3 +142,30 @@ pub(crate) fn decode_jwt_segment(segment: &str) -> serde_json::Value {
         .expect("segment is base64url");
     serde_json::from_slice(&bytes).expect("segment is JSON")
 }
+
+/// The claims of the DPoP proof a recorded request carried.
+pub(crate) fn proof_claims(request: &wiremock::Request) -> serde_json::Value {
+    let proof = request
+        .headers
+        .get(crate::dpop::DPOP_HEADER)
+        .expect("request carries a DPoP header")
+        .to_str()
+        .unwrap();
+    decode_jwt_segment(proof.split('.').nth(1).unwrap())
+}
+
+/// Asserts that `debug` carries nothing of the PEM-encoded private key:
+/// no armor and no line of its body.
+pub(crate) fn assert_no_key_material(debug: &str, pem: &[u8]) {
+    assert!(!debug.contains("BEGIN"), "{debug}");
+    assert!(!debug.contains("PRIVATE"), "{debug}");
+    let body: Vec<&str> = std::str::from_utf8(pem)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.starts_with("-----"))
+        .collect();
+    assert!(!body.is_empty());
+    for line in body {
+        assert!(!debug.contains(line), "{debug}");
+    }
+}

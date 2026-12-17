@@ -528,7 +528,6 @@ const DPOP_TOKEN_TYPE: &str = "DPoP";
 /// adopted whatever that response made authoritative, such as a rotated
 /// refresh token, which an early return would throw away along with the
 /// only valid copy.
-#[allow(dead_code)]
 pub(crate) fn require_dpop_token_type(
     response: &TokenResponse,
     dpop: Option<&DpopKey>,
@@ -1577,6 +1576,7 @@ mod tests {
     // a `DPoP-Nonce` header, and an issued token is `token_type: "DPoP"`.
 
     use crate::dpop::DPOP_NONCE_HEADER;
+    use crate::test_support::proof_claims;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Throwaway test-only key. No security value.
@@ -1679,17 +1679,6 @@ mod tests {
             Some(key),
         )
         .await
-    }
-
-    /// The claims of the proof a recorded request carried.
-    fn proof_claims(request: &wiremock::Request) -> serde_json::Value {
-        let proof = request
-            .headers
-            .get(DPOP_HEADER)
-            .expect("request carries a DPoP header")
-            .to_str()
-            .unwrap();
-        crate::test_support::decode_jwt_segment(proof.split('.').nth(1).unwrap())
     }
 
     #[test]
