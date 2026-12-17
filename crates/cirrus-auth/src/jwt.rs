@@ -460,8 +460,11 @@ impl JwtAuthBuilder {
 mod tests {
     use super::*;
     use crate::assertion::ASSERTION_VALIDITY_SECS;
-    use crate::dpop::{DPOP_HEADER, DPOP_NONCE_HEADER};
-    use crate::test_support::{assert_no_key_material, decode_jwt_segment, proof_claims};
+    use crate::dpop::DPOP_HEADER;
+    use crate::test_support::{
+        TEST_EC_PEM, TEST_EC_THUMBPRINT, assert_no_key_material, decode_jwt_segment, dpop_key,
+        mount_challenge_then_dpop_token, proof_claims, token_answer,
+    };
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -949,50 +952,6 @@ mod tests {
             exp <= now + ASSERTION_VALIDITY_SECS,
             "exp exceeds the SDK's validity window: exp={exp} now={now}"
         );
-    }
-
-    // The DPoP tests stub the answers a "Require DPoP" app gave the live
-    // probe (`results-required-2026-12-17T22-11-26-496Z.json`): a proof
-    // without the nonce is answered `400 use_dpop_nonce` with the nonce in
-    // a `DPoP-Nonce` header, and an issued token is `token_type: "DPoP"`.
-
-    /// Throwaway test-only key. No security value.
-    const TEST_EC_PEM: &[u8] = include_bytes!("../tests/fixtures/test_ec_p256_key.pem");
-    const TEST_EC_THUMBPRINT: &str = "6augCI1zTk82ehCFY7H6Tb_gfEA2w_gDfq4uIGrOWQE";
-
-    fn dpop_key() -> DpopKey {
-        DpopKey::from_pem_bytes(TEST_EC_PEM).unwrap()
-    }
-
-    fn token_answer(token_type: &str) -> ResponseTemplate {
-        ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "access_token": "00DXX!ACCESS",
-            "instance_url": "https://my-org.my.salesforce.com",
-            "token_type": token_type,
-        }))
-    }
-
-    /// Answers the first request with the nonce challenge and every later
-    /// one with a DPoP-bound token.
-    async fn mount_challenge_then_dpop_token(server: &MockServer) {
-        Mock::given(method("POST"))
-            .and(path("/services/oauth2/token"))
-            .respond_with(
-                ResponseTemplate::new(400)
-                    .insert_header(DPOP_NONCE_HEADER, "n1")
-                    .set_body_json(serde_json::json!({
-                        "error": "use_dpop_nonce",
-                        "error_description": "authorization server requires nonce in DPoP proof",
-                    })),
-            )
-            .up_to_n_times(1)
-            .mount(server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/services/oauth2/token"))
-            .respond_with(token_answer("DPoP"))
-            .mount(server)
-            .await;
     }
 
     #[tokio::test]

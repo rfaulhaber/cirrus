@@ -1576,15 +1576,10 @@ mod tests {
     // a `DPoP-Nonce` header, and an issued token is `token_type: "DPoP"`.
 
     use crate::dpop::DPOP_NONCE_HEADER;
-    use crate::test_support::proof_claims;
+    use crate::test_support::{
+        dpop_key, nonce_challenge, nonce_challenge_body, proof_claims, token_answer,
+    };
     use std::sync::atomic::{AtomicUsize, Ordering};
-
-    /// Throwaway test-only key. No security value.
-    const DPOP_EC_PEM: &[u8] = include_bytes!("../tests/fixtures/test_ec_p256_key.pem");
-
-    fn dpop_key() -> DpopKey {
-        DpopKey::from_pem_bytes(DPOP_EC_PEM).unwrap()
-    }
 
     fn dpop_key_with_nonce(nonce: &'static str) -> DpopKey {
         let key = dpop_key();
@@ -1597,32 +1592,8 @@ mod tests {
         key
     }
 
-    fn nonce_challenge_body() -> serde_json::Value {
-        serde_json::json!({
-            "error": "use_dpop_nonce",
-            "error_description": "authorization server requires nonce in DPoP proof",
-        })
-    }
-
-    fn nonce_challenge() -> wiremock::ResponseTemplate {
-        wiremock::ResponseTemplate::new(400)
-            .insert_header(DPOP_NONCE_HEADER, "n1")
-            .set_body_json(nonce_challenge_body())
-    }
-
-    fn token_answer(token_type: Option<&str>) -> wiremock::ResponseTemplate {
-        let mut body = serde_json::json!({
-            "access_token": "00DXX!ACCESS",
-            "instance_url": "https://my-org.my.salesforce.com",
-        });
-        if let Some(token_type) = token_type {
-            body["token_type"] = token_type.into();
-        }
-        wiremock::ResponseTemplate::new(200).set_body_json(body)
-    }
-
     fn dpop_token() -> wiremock::ResponseTemplate {
-        token_answer(Some("DPoP"))
+        token_answer("DPoP")
     }
 
     /// Answers each request with the next canned response, repeating the
@@ -1917,7 +1888,7 @@ mod tests {
         // to `require_dpop_token_type`, which the caller runs after
         // adopting what the response made authoritative.
         let server = wiremock::MockServer::start().await;
-        mount_sequence(&server, vec![token_answer(Some("Bearer"))]).await;
+        mount_sequence(&server, vec![token_answer("Bearer")]).await;
         let key = dpop_key();
         let token = dpop_exchange(&server, GrantReplay::Safe, &key)
             .await
@@ -2016,7 +1987,7 @@ mod tests {
     #[tokio::test]
     async fn no_key_sends_no_dpop_header() {
         let server = wiremock::MockServer::start().await;
-        mount_sequence(&server, vec![token_answer(Some("Bearer"))]).await;
+        mount_sequence(&server, vec![token_answer("Bearer")]).await;
         let http = token_client_builder().build().unwrap();
         exchange(
             &http,
