@@ -810,30 +810,107 @@ pub(super) fn check_instance_url(expected: &str, response: &TokenResponse) -> Au
 /// knows the live refresh token, [`WebServerFlow::revoke`](crate::WebServerFlow::revoke)
 /// and [`TokenExchangeFlow::revoke`](crate::TokenExchangeFlow::revoke).
 /// Use this function with [`token_client_builder`] for a token held
-/// outside them.
+/// outside them. A token bound to a DPoP key is revoked with
+/// [`revoke_bound_token`].
 ///
 /// (<https://help.salesforce.com/s/articleView?id=xcloud.remoteaccess_revoke_token.htm&type=5>)
 pub async fn revoke_token(http: &reqwest::Client, login_url: &str, token: &str) -> AuthResult<()> {
-    let login_url = normalize_url(login_url);
-    require_secure_login_url(&login_url)?;
+    revoke_at(http, login_url, token, None).await
+}
+
+/// Revokes an access or refresh token that a "Require DPoP" app bound to
+/// `key`, at `{base_url}/services/oauth2/revoke`.
+///
+/// The request carries a DPoP proof signed by `key`; presented without
+/// one, a bound access token is refused as `invalid_token`. `base_url`
+/// must be the org's My Domain or instance URL: `login.salesforce.com`
+/// answers a revoke with a redirect to the org's pod instead of
+/// revoking, which surfaces as [`AuthError::UnexpectedResponse`] with
+/// status 302 because the client follows no redirects. It must be
+/// `https` (loopback excepted).
+///
+/// A 200 is success, and a failure surfaces as it does for
+/// [`revoke_token`]; an error body is read whether Salesforce sends it as
+/// JSON or form-encoded. When Salesforce answers with a `use_dpop_nonce`
+/// challenge that carries a nonce, the request is sent once more with it,
+/// and the nonce is recorded on `key` for the requests after it. Nothing
+/// else is retried, so the request is otherwise sent once.
+pub async fn revoke_bound_token(
+    http: &reqwest::Client,
+    base_url: &str,
+    token: &str,
+    key: &DpopKey,
+) -> AuthResult<()> {
+    revoke_at(http, base_url, token, Some(key)).await
+}
+
+/// The shared revoke request: a bare form POST without a key, or one
+/// carrying a proof for `dpop` with its nonce challenge answered.
+///
+/// A challenged revoke does not take effect, so the one re-send after
+/// `use_dpop_nonce` is not a replay. It needs a nonce in the answer: a
+/// challenge without one leaves nothing new to retry with.
+//
+// Wire-shape provenance: observed, not documented. In the 2026-12-17 live
+// probe (`results-required-2026-12-17T22-32-15-051Z.json`,
+// `revoke.my-domain.proof.0` and `revoke.my-domain.proof-nonce.0`) a
+// revoke at the My Domain with a proof and no nonce was answered `400
+// use_dpop_nonce` with a `DPoP-Nonce` header and left the token alive,
+// and the same request with the nonce was a bodiless 200.
+pub(crate) async fn revoke_at(
+    http: &reqwest::Client,
+    base_url: &str,
+    token: &str,
+    dpop: Option<&DpopKey>,
+) -> AuthResult<()> {
+    let base_url = normalize_url(base_url);
+    require_secure_login_url(&base_url)?;
+    let url = format!("{base_url}/services/oauth2/revoke");
+    // The proofs' `htu`; a revoke without a key never parses it.
+    let proof_url = dpop.map(|_| reqwest::Url::parse(&url)).transpose()?;
     let form = [("token", token)];
-    let response = http
-        .post(format!("{login_url}/services/oauth2/revoke"))
-        .form(&form)
-        .send()
-        .await?;
-    let status = response.status().as_u16();
-    if (200..300).contains(&status) {
-        return Ok(());
-    }
-    let bytes = match collect_body(response, TOKEN_RESPONSE_BODY_CAP).await {
-        Ok(bytes) => bytes,
-        Err(CollectBodyError::TooLarge { limit }) => {
-            return Err(AuthError::ResponseTooLarge { status, limit });
+    let mut nonce_retried = false;
+    let (status, bytes) = loop {
+        let request = http.post(&url).form(&form);
+        // The token rides in the form, not as a presented credential, so
+        // the proof carries no access-token hash.
+        let request = match dpop.zip(proof_url.as_ref()) {
+            Some((key, proof_url)) => request.header(
+                DPOP_HEADER,
+                key.proof(&reqwest::Method::POST, proof_url, None)?,
+            ),
+            None => request,
+        };
+        let response = request.send().await?;
+        let nonce_issued = match dpop {
+            Some(key) => key.observe_nonce_from(response.headers()),
+            None => false,
+        };
+        let status = response.status().as_u16();
+        if (200..300).contains(&status) {
+            return Ok(());
         }
-        Err(CollectBodyError::Transport(e)) => return Err(e.into()),
+        let bytes = match collect_body(response, TOKEN_RESPONSE_BODY_CAP).await {
+            Ok(bytes) => bytes,
+            Err(CollectBodyError::TooLarge { limit }) => {
+                return Err(AuthError::ResponseTooLarge { status, limit });
+            }
+            Err(CollectBodyError::Transport(e)) => return Err(e.into()),
+        };
+        if nonce_issued
+            && !nonce_retried
+            && revoke_error(&bytes).is_some_and(|err| is_use_dpop_nonce(status, &err.error))
+        {
+            tracing::debug!(
+                target: "cirrus_auth::token_endpoint",
+                "revoke endpoint challenged for a DPoP nonce; retrying with it",
+            );
+            nonce_retried = true;
+            continue;
+        }
+        break (status, bytes);
     };
-    if let Ok(oauth_err) = serde_json::from_slice::<OAuthErrorResponse>(&bytes) {
+    if let Some(oauth_err) = revoke_error(&bytes) {
         return Err(oauth_error(oauth_err, &form, ClientAuth::Form));
     }
     // Same rule as `exchange`: a body outside the OAuth error shape is an
@@ -845,6 +922,31 @@ pub async fn revoke_token(http: &reqwest::Client, login_url: &str, token: &str) 
         "revoke endpoint returned a non-2xx body that did not parse as an OAuth error",
     );
     Err(AuthError::UnexpectedResponse { status })
+}
+
+/// The OAuth error a non-2xx revoke body carries: the JSON shape Salesforce
+/// documents, or the form-encoded `error` and `error_description` pairs a
+/// My Domain sends in practice (observed in the probe results cited on
+/// [`revoke_at`]).
+fn revoke_error(body: &[u8]) -> Option<OAuthErrorResponse> {
+    if let Ok(parsed) = serde_json::from_slice(body) {
+        return Some(parsed);
+    }
+    let mut error = None;
+    let mut error_description = None;
+    for (name, value) in url::form_urlencoded::parse(body) {
+        match name.as_ref() {
+            "error" if error.is_none() => error = Some(value.into_owned()),
+            "error_description" if error_description.is_none() => {
+                error_description = Some(value.into_owned());
+            }
+            _ => {}
+        }
+    }
+    Some(OAuthErrorResponse {
+        error: error?,
+        error_description,
+    })
 }
 
 #[cfg(test)]
@@ -1538,20 +1640,28 @@ mod tests {
         }
     }
 
-    async fn mount_sequence(
+    async fn mount_sequence_at(
         server: &wiremock::MockServer,
+        route: &str,
         responses: Vec<wiremock::ResponseTemplate>,
     ) {
         use wiremock::Mock;
         use wiremock::matchers::{method, path};
         Mock::given(method("POST"))
-            .and(path("/services/oauth2/token"))
+            .and(path(route))
             .respond_with(SequencedResponder {
                 hits: AtomicUsize::new(0),
                 responses,
             })
             .mount(server)
             .await;
+    }
+
+    async fn mount_sequence(
+        server: &wiremock::MockServer,
+        responses: Vec<wiremock::ResponseTemplate>,
+    ) {
+        mount_sequence_at(server, "/services/oauth2/token", responses).await;
     }
 
     async fn dpop_exchange(
@@ -1640,6 +1750,32 @@ mod tests {
         mount_sequence(
             &server,
             vec![wiremock::ResponseTemplate::new(400).set_body_json(nonce_challenge_body())],
+        )
+        .await;
+        let key = dpop_key();
+        let err = dpop_exchange(&server, GrantReplay::Safe, &key)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, AuthError::OAuth { ref error, .. } if error == "use_dpop_nonce"),
+            "{err:?}"
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        assert_eq!(key.nonce(), None);
+    }
+
+    #[tokio::test]
+    async fn a_challenge_with_an_empty_nonce_is_not_retried() {
+        // An empty `DPoP-Nonce` stores nothing, so a retry would present
+        // the proof that was just refused.
+        let server = wiremock::MockServer::start().await;
+        mount_sequence(
+            &server,
+            vec![
+                wiremock::ResponseTemplate::new(400)
+                    .insert_header(DPOP_NONCE_HEADER, "")
+                    .set_body_json(nonce_challenge_body()),
+            ],
         )
         .await;
         let key = dpop_key();
@@ -2021,6 +2157,304 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, AuthError::InsecureLoginUrl { .. }), "{err:?}");
+    }
+
+    // The bound-revoke tests stub the answers the probe recorded at the My
+    // Domain of a "Require DPoP" app
+    // (`results-required-2026-12-17T22-32-15-051Z.json`, the
+    // `revoke.my-domain.*` entries): the error bodies are form-encoded
+    // with no content type, a proof without the nonce is answered `400
+    // use_dpop_nonce` with a `DPoP-Nonce` header, and the retry with it is
+    // a bodiless 200.
+
+    const REVOKE_PATH: &str = "/services/oauth2/revoke";
+    const REVOKED_TOKEN: &str = "5Aep861KIwKdekr...refresh";
+
+    async fn mount_revoke_sequence(
+        server: &wiremock::MockServer,
+        responses: Vec<wiremock::ResponseTemplate>,
+    ) {
+        mount_sequence_at(server, REVOKE_PATH, responses).await;
+    }
+
+    /// A 400 with a form-encoded body and no content type.
+    fn form_error(body: &str) -> wiremock::ResponseTemplate {
+        wiremock::ResponseTemplate::new(400).set_body_bytes(body.as_bytes())
+    }
+
+    fn form_nonce_challenge() -> wiremock::ResponseTemplate {
+        form_error(
+            "error=use_dpop_nonce&error_description=authorization%20server%20requires%20nonce%20in%20DPoP%20proof",
+        )
+        .insert_header(DPOP_NONCE_HEADER, "n1")
+    }
+
+    async fn dpop_revoke(server: &wiremock::MockServer, key: &DpopKey) -> AuthResult<()> {
+        let http = token_client_builder().build().unwrap();
+        revoke_bound_token(&http, &server.uri(), REVOKED_TOKEN, key).await
+    }
+
+    #[tokio::test]
+    async fn bound_revoke_answers_the_nonce_challenge() {
+        let server = wiremock::MockServer::start().await;
+        mount_revoke_sequence(
+            &server,
+            vec![form_nonce_challenge(), wiremock::ResponseTemplate::new(200)],
+        )
+        .await;
+        let key = dpop_key();
+        dpop_revoke(&server, &key).await.unwrap();
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        let htu = format!("{}{REVOKE_PATH}", server.uri());
+        for request in &requests {
+            let claims = proof_claims(request);
+            assert_eq!(claims["htm"], "POST");
+            assert_eq!(claims["htu"], htu);
+            // The token travels in the form, not as a presented credential.
+            assert_eq!(claims.get("ath"), None);
+            assert_eq!(
+                String::from_utf8_lossy(&request.body),
+                format!("token={REVOKED_TOKEN}")
+            );
+        }
+        assert_eq!(proof_claims(&requests[0]).get("nonce"), None);
+        assert_eq!(proof_claims(&requests[1])["nonce"], "n1");
+    }
+
+    #[tokio::test]
+    async fn bound_revoke_answers_a_json_nonce_challenge() {
+        let server = wiremock::MockServer::start().await;
+        mount_revoke_sequence(
+            &server,
+            vec![nonce_challenge(), wiremock::ResponseTemplate::new(200)],
+        )
+        .await;
+        let key = dpop_key();
+        dpop_revoke(&server, &key).await.unwrap();
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(proof_claims(&requests[1])["nonce"], "n1");
+    }
+
+    #[tokio::test]
+    async fn bound_revoke_sends_the_cached_nonce_up_front() {
+        let server = wiremock::MockServer::start().await;
+        mount_revoke_sequence(&server, vec![wiremock::ResponseTemplate::new(200)]).await;
+        let key = dpop_key_with_nonce("n1");
+        dpop_revoke(&server, &key).await.unwrap();
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(proof_claims(&requests[0])["nonce"], "n1");
+    }
+
+    #[tokio::test]
+    async fn bound_revoke_retries_a_challenge_only_once() {
+        let server = wiremock::MockServer::start().await;
+        mount_revoke_sequence(
+            &server,
+            vec![form_nonce_challenge(), form_nonce_challenge()],
+        )
+        .await;
+        let key = dpop_key();
+        let err = dpop_revoke(&server, &key).await.unwrap_err();
+        assert!(
+            matches!(err, AuthError::OAuth { ref error, .. } if error == "use_dpop_nonce"),
+            "{err:?}"
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn bound_revoke_surfaces_the_retry_error() {
+        let server = wiremock::MockServer::start().await;
+        mount_revoke_sequence(
+            &server,
+            vec![
+                form_nonce_challenge(),
+                form_error("error=invalid_token&error_description=this%20token%20is%20invalid"),
+            ],
+        )
+        .await;
+        let key = dpop_key();
+        let err = dpop_revoke(&server, &key).await.unwrap_err();
+        assert!(
+            matches!(err, AuthError::OAuth { ref error, .. } if error == "invalid_token"),
+            "{err:?}"
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn bound_revoke_without_a_nonce_header_is_not_retried() {
+        let server = wiremock::MockServer::start().await;
+        mount_revoke_sequence(
+            &server,
+            vec![form_error(
+                "error=use_dpop_nonce&error_description=authorization%20server%20requires%20nonce%20in%20DPoP%20proof",
+            )],
+        )
+        .await;
+        let key = dpop_key();
+        let err = dpop_revoke(&server, &key).await.unwrap_err();
+        assert!(
+            matches!(err, AuthError::OAuth { ref error, .. } if error == "use_dpop_nonce"),
+            "{err:?}"
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_revoke_challenge_with_an_empty_nonce_is_not_retried() {
+        let server = wiremock::MockServer::start().await;
+        mount_revoke_sequence(
+            &server,
+            vec![form_nonce_challenge().insert_header(DPOP_NONCE_HEADER, "")],
+        )
+        .await;
+        let key = dpop_key();
+        let err = dpop_revoke(&server, &key).await.unwrap_err();
+        assert!(
+            matches!(err, AuthError::OAuth { ref error, .. } if error == "use_dpop_nonce"),
+            "{err:?}"
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        assert_eq!(key.nonce(), None);
+    }
+
+    #[tokio::test]
+    async fn bound_revoke_parses_a_form_encoded_error() {
+        let server = wiremock::MockServer::start().await;
+        mount_revoke_sequence(
+            &server,
+            vec![form_error(
+                "error=invalid_token&error_description=this%20token%20is%20invalid...",
+            )],
+        )
+        .await;
+        let key = dpop_key();
+        let err = dpop_revoke(&server, &key).await.unwrap_err();
+        match err {
+            AuthError::OAuth {
+                error,
+                error_description,
+            } => {
+                assert_eq!(error, "invalid_token");
+                assert_eq!(
+                    error_description.as_deref(),
+                    Some("this token is invalid...")
+                );
+            }
+            other => panic!("expected an OAuth error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn bound_revoke_scrubs_the_token_from_a_form_encoded_description() {
+        let server = wiremock::MockServer::start().await;
+        mount_revoke_sequence(
+            &server,
+            vec![form_error(
+                "error=invalid_token&error_description=token%205Aep861KIwKdekr...refresh%20was%20invalid",
+            )],
+        )
+        .await;
+        let key = dpop_key();
+        let err = dpop_revoke(&server, &key).await.unwrap_err();
+        match err {
+            AuthError::OAuth {
+                error_description, ..
+            } => assert_eq!(
+                error_description.as_deref(),
+                Some("token [redacted] was invalid")
+            ),
+            other => panic!("expected an OAuth error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn bound_revoke_reports_a_redirect_as_unexpected() {
+        // The shared login hosts answer a revoke with a 302 to the org's
+        // pod and do not revoke; the client follows no redirects.
+        let server = wiremock::MockServer::start().await;
+        mount_revoke_sequence(
+            &server,
+            vec![wiremock::ResponseTemplate::new(302).insert_header(
+                "Location",
+                "https://usa1142.sfdc-8tgtt5.salesforce.com/services/oauth2/revoke",
+            )],
+        )
+        .await;
+        let key = dpop_key();
+        let err = dpop_revoke(&server, &key).await.unwrap_err();
+        assert!(
+            matches!(err, AuthError::UnexpectedResponse { status: 302 }),
+            "{err:?}"
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn bound_revoke_refuses_a_cleartext_base_url() {
+        let http = token_client_builder().build().unwrap();
+        let err = revoke_bound_token(&http, "http://example.com", "t", &dpop_key())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AuthError::InsecureLoginUrl { .. }), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn revoke_token_still_parses_json_errors_and_sends_no_proof() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, ResponseTemplate};
+        let server = wiremock::MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(REVOKE_PATH))
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                "error": "invalid_token",
+                "error_description": "this token is invalid",
+            })))
+            .mount(&server)
+            .await;
+        let http = token_client_builder().build().unwrap();
+        let err = revoke_token(&http, &server.uri(), REVOKED_TOKEN)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                AuthError::OAuth { ref error, ref error_description }
+                    if error == "invalid_token"
+                        && error_description.as_deref() == Some("this token is invalid")
+            ),
+            "{err:?}"
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(
+            requests[0].headers.get(DPOP_HEADER).is_none(),
+            "{:?}",
+            requests[0].headers
+        );
+    }
+
+    #[tokio::test]
+    async fn revoke_token_does_not_answer_a_nonce_challenge() {
+        let server = wiremock::MockServer::start().await;
+        mount_revoke_sequence(
+            &server,
+            vec![nonce_challenge(), wiremock::ResponseTemplate::new(200)],
+        )
+        .await;
+        let http = token_client_builder().build().unwrap();
+        let err = revoke_token(&http, &server.uri(), REVOKED_TOKEN)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, AuthError::OAuth { ref error, .. } if error == "use_dpop_nonce"),
+            "{err:?}"
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 
     #[test]
