@@ -54,6 +54,13 @@
             version = let file = builtins.fromTOML (builtins.readFile ./crates/cirrus/Cargo.toml); in file.package.version;
             src = ./.;
             cargoLock.lockFile = ./Cargo.lock;
+            # nixpkgs' cargo setup hook tells -sys crates to link the nixpkgs
+            # C libraries, and aws-lc-sys then refuses to build without a
+            # system AWS-LC. Opting out compiles the copy bundled in the
+            # crate, which is what a crates.io consumer builds and so what
+            # the test run should exercise; nothing is installed that would
+            # carry it into a closure.
+            dontCargoUseSystemLibs = true;
             # reqwest's rustls platform verifier loads the OS trust store
             # when a client is built and fails when it finds no roots. The
             # sandbox has none, and stdenv points SSL_CERT_FILE at a file
