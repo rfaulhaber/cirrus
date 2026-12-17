@@ -28,8 +28,22 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use camino::Utf8Path;
 use jsonwebtoken::crypto::aws_lc::DEFAULT_PROVIDER;
 use jsonwebtoken::{Algorithm, EncodingKey};
+use reqwest::header::HeaderMap;
+use reqwest::{Method, Url};
 use sha2::{Digest, Sha256};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The request header that carries a proof.
+pub const DPOP_HEADER: &str = "DPoP";
+
+/// The response header in which a Salesforce token endpoint issues the
+/// nonce its proofs must carry.
+pub const DPOP_NONCE_HEADER: &str = "DPoP-Nonce";
+
+/// Random bytes in a proof's `jti`: 144 bits, above the 96 RFC 9449 asks a
+/// `jti` to carry.
+const JTI_BYTES: usize = 18;
 
 /// A private key that signs DPoP proofs, with its public JWK and RFC 7638
 /// thumbprint.
@@ -40,10 +54,10 @@ use std::sync::{Arc, Mutex};
 #[derive(Clone)]
 pub struct DpopKey(Arc<Inner>);
 
-#[expect(dead_code)]
 struct Inner {
     encoding_key: EncodingKey,
     algorithm: Algorithm,
+    algorithm_name: &'static str,
     jwk: serde_json::Value,
     thumbprint: String,
     nonce: Mutex<Option<String>>,
@@ -102,11 +116,7 @@ impl DpopKey {
 
     /// The JWS algorithm this key signs with: `"ES256"` or `"RS256"`.
     pub fn algorithm(&self) -> &'static str {
-        // Loading admits only these two, so anything but RS256 is ES256.
-        match self.0.algorithm {
-            Algorithm::RS256 => "RS256",
-            _ => "ES256",
-        }
+        self.0.algorithm_name
     }
 
     /// The RFC 7638 SHA-256 thumbprint of the public key, base64url
@@ -118,9 +128,98 @@ impl DpopKey {
 
     /// The public JWK, with only the members RFC 7638 requires, as the
     /// `jwk` header of a proof.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn jwk(&self) -> &serde_json::Value {
         &self.0.jwk
+    }
+
+    /// Signs a proof for one request of `method` to `url`.
+    ///
+    /// A proof is single-use and bound to the method and URL it names, so
+    /// sign one per request and send it within seconds. `access_token` is
+    /// the token the request presents: its hash goes into the proof, which
+    /// resource requests need and token requests do not. The proof carries
+    /// the nonce the key last [observed](Self::observe_nonce_from), if any.
+    ///
+    /// The proof's `htu` is `url` without its query and fragment.
+    pub fn proof(
+        &self,
+        method: &Method,
+        url: &Url,
+        access_token: Option<&str>,
+    ) -> AuthResult<String> {
+        let mut htu = url.clone();
+        htu.set_query(None);
+        htu.set_fragment(None);
+
+        let mut claims = serde_json::json!({
+            "jti": random_jti()?,
+            "htm": method.as_str(),
+            "htu": htu.as_str(),
+            "iat": unix_now()?,
+        });
+        if let Some(nonce) = self.nonce() {
+            claims["nonce"] = nonce.into();
+        }
+        if let Some(token) = access_token {
+            claims["ath"] = URL_SAFE_NO_PAD.encode(Sha256::digest(token)).into();
+        }
+        let header = serde_json::json!({
+            "typ": "dpop+jwt",
+            "alg": self.algorithm(),
+            "jwk": self.jwk(),
+        });
+
+        // Signs with the aws-lc-rs backend directly for the reason
+        // `assertion::sign` does.
+        let signer = (DEFAULT_PROVIDER.signer_factory)(&self.0.algorithm, &self.0.encoding_key)
+            .map_err(|e| AuthError::Signing(e.to_string()))?;
+        let header = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header)?);
+        let claims = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims)?);
+        let message = format!("{header}.{claims}");
+        let signature = signer
+            .try_sign(message.as_bytes())
+            .map_err(|e| AuthError::Signing(e.to_string()))?;
+        Ok(format!("{message}.{}", URL_SAFE_NO_PAD.encode(signature)))
+    }
+
+    /// Records the `DPoP-Nonce` header of a response, replacing the nonce
+    /// held now. A response without the header leaves it unchanged.
+    ///
+    /// Call this on every response from a Salesforce token endpoint, the
+    /// only place a nonce is issued: a resource server never sends one.
+    /// The key holds one nonce, shared by its clones, and Salesforce
+    /// accepts it at the token endpoint and at the resource servers for
+    /// about 24 hours.
+    //
+    // Wire-shape provenance: the nonce's scope is observed, not documented.
+    // In the 2026-12-17 live probe
+    // (`results-allowed-2026-12-17T22-10-06-284Z.json`) the token endpoint
+    // challenged each key for its own nonce, `login.salesforce.com` and the
+    // My Domain issued the same one for a key, REST and SOAP accepted it
+    // (`rest.dpop.token-endpoint-nonce`, `soap.envelope-proof.with-nonce`),
+    // and no resource response carried a `DPoP-Nonce`.
+    pub fn observe_nonce_from(&self, headers: &HeaderMap) {
+        if let Some(nonce) = headers
+            .get(DPOP_NONCE_HEADER)
+            .and_then(|value| value.to_str().ok())
+        {
+            *self.slot() = Some(nonce.to_owned());
+        }
+    }
+
+    /// Forgets the nonce, so the next proof carries none.
+    pub fn clear_nonce(&self) {
+        *self.slot() = None;
+    }
+
+    /// The nonce the next proof will carry, if the key has observed one.
+    pub fn nonce(&self) -> Option<String> {
+        self.slot().clone()
+    }
+
+    /// The nonce slot. Never hold the guard across an await.
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.0.nonce.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -136,7 +235,12 @@ impl std::fmt::Debug for DpopKey {
 impl Inner {
     /// `members` are the JWK's required members in lexicographic order of
     /// name, the order RFC 7638 hashes them in.
-    fn new(encoding_key: EncodingKey, algorithm: Algorithm, members: &[(&str, &str)]) -> Self {
+    fn new(
+        encoding_key: EncodingKey,
+        algorithm: Algorithm,
+        algorithm_name: &'static str,
+        members: &[(&str, &str)],
+    ) -> Self {
         let jwk = members
             .iter()
             .map(|&(name, value)| (name.to_owned(), serde_json::Value::from(value)))
@@ -144,6 +248,7 @@ impl Inner {
         Self {
             encoding_key,
             algorithm,
+            algorithm_name,
             jwk: serde_json::Value::Object(jwk),
             thumbprint: thumbprint(members),
             nonce: Mutex::new(None),
@@ -162,12 +267,15 @@ fn ec_inner(key: EncodingKey) -> AuthResult<Inner> {
         .key_utils
         .ec_pub_components_from_private_key)(key.as_bytes(), Algorithm::ES256)
     .map_err(|_| {
-        invalid_dpop_key("the EC key is not a P-256 key; ES256 is the only EC algorithm accepted")
+        invalid_dpop_key(
+            "the EC key is not a valid P-256 key; ES256 is the only EC algorithm accepted",
+        )
     })?;
     let (x, y) = (URL_SAFE_NO_PAD.encode(x), URL_SAFE_NO_PAD.encode(y));
     Ok(Inner::new(
         key,
         Algorithm::ES256,
+        "ES256",
         &[("crv", "P-256"), ("kty", "EC"), ("x", &x), ("y", &y)],
     ))
 }
@@ -181,6 +289,7 @@ fn rsa_inner(key: EncodingKey) -> AuthResult<Inner> {
     Ok(Inner::new(
         key,
         Algorithm::RS256,
+        "RS256",
         &[("e", &e), ("kty", "RSA"), ("n", &n)],
     ))
 }
@@ -198,6 +307,21 @@ fn thumbprint(members: &[(&str, &str)]) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(format!("{{{}}}", members.join(","))))
 }
 
+/// A proof's `jti`: random bytes, base64url encoded.
+fn random_jti() -> AuthResult<String> {
+    let mut bytes = [0u8; JTI_BYTES];
+    getrandom::fill(&mut bytes).map_err(|e| AuthError::Randomness(e.to_string()))?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+/// The current time as a proof's `iat`.
+fn unix_now() -> AuthResult<i64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .map_err(|e| AuthError::Other(format!("system clock before UNIX epoch: {e}")))
+}
+
 fn invalid_dpop_key(reason: impl Into<String>) -> AuthError {
     AuthError::InvalidArgument {
         name: "dpop_key",
@@ -209,7 +333,11 @@ fn invalid_dpop_key(reason: impl Into<String>) -> AuthError {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+    use crate::test_support::decode_jwt_segment;
     use base64::engine::general_purpose::STANDARD;
+    use jsonwebtoken::DecodingKey;
+    use reqwest::header::HeaderValue;
+    use std::collections::HashSet;
 
     /// Throwaway test-only keys. No security value.
     /// See `tests/fixtures/test_ec_*.pem` and `tests/fixtures/test_rsa_*.pem`.
@@ -240,9 +368,14 @@ mod tests {
         }
     }
 
+    const TOKEN_URL: &str = "https://login.salesforce.com/services/oauth2/token";
+
     fn member_names(key: &DpopKey) -> Vec<&str> {
-        let mut names: Vec<&str> = key
-            .jwk()
+        keys_of(key.jwk())
+    }
+
+    fn keys_of(object: &serde_json::Value) -> Vec<&str> {
+        let mut names: Vec<&str> = object
             .as_object()
             .unwrap()
             .keys()
@@ -250,6 +383,40 @@ mod tests {
             .collect();
         names.sort_unstable();
         names
+    }
+
+    fn token_proof(key: &DpopKey) -> String {
+        key.proof(&Method::POST, &Url::parse(TOKEN_URL).unwrap(), None)
+            .unwrap()
+    }
+
+    /// The header and payload of a compact JWS.
+    fn decode(proof: &str) -> (serde_json::Value, serde_json::Value) {
+        let mut parts = proof.split('.');
+        (
+            decode_jwt_segment(parts.next().unwrap()),
+            decode_jwt_segment(parts.next().unwrap()),
+        )
+    }
+
+    /// Whether the signature over `header.payload` verifies under the
+    /// public key in the proof's own header.
+    fn signature_verifies(proof: &str, algorithm: Algorithm) -> bool {
+        let (message, signature) = proof.rsplit_once('.').unwrap();
+        let (header, _) = decode(proof);
+        let member = |name: &str| header["jwk"][name].as_str().unwrap().to_owned();
+        let decoding_key = match algorithm {
+            Algorithm::ES256 => DecodingKey::from_ec_components(&member("x"), &member("y")),
+            _ => DecodingKey::from_rsa_components(&member("n"), &member("e")),
+        }
+        .unwrap();
+        let verifier = (DEFAULT_PROVIDER.verifier_factory)(&algorithm, &decoding_key).unwrap();
+        verifier
+            .verify(
+                message.as_bytes(),
+                &URL_SAFE_NO_PAD.decode(signature).unwrap(),
+            )
+            .is_ok()
     }
 
     #[test]
@@ -309,7 +476,7 @@ mod tests {
     #[test]
     fn p384_key_is_refused() {
         let reason = refusal(DpopKey::from_pem_bytes(P384_PEM).unwrap_err());
-        assert!(reason.contains("P-256"), "{reason}");
+        assert!(reason.contains("is not a valid P-256 key"), "{reason}");
     }
 
     #[test]
@@ -348,8 +515,10 @@ mod tests {
         ] {
             let key = DpopKey::from_pem_bytes(pem).unwrap();
             let debug = format!("{key:?}");
-            assert!(debug.contains(algorithm), "{debug}");
-            assert!(debug.contains(thumbprint), "{debug}");
+            assert_eq!(
+                debug,
+                format!("DpopKey {{ algorithm: {algorithm:?}, thumbprint: {thumbprint:?} }}")
+            );
             assert!(!debug.contains("BEGIN"), "{debug}");
             assert!(!debug.contains("PRIVATE"), "{debug}");
             let body: Vec<&str> = std::str::from_utf8(pem)
@@ -361,6 +530,118 @@ mod tests {
             for line in body {
                 assert!(!debug.contains(line), "{debug}");
             }
+        }
+    }
+
+    #[test]
+    fn proof_header_is_dpop_jwt_with_public_jwk() {
+        let key = DpopKey::from_pem_bytes(EC_PEM).unwrap();
+        let (header, _) = decode(&token_proof(&key));
+        assert_eq!(header["typ"], "dpop+jwt");
+        assert_eq!(header["alg"], "ES256");
+        assert_eq!(&header["jwk"], key.jwk());
+        assert_eq!(keys_of(&header), ["alg", "jwk", "typ"]);
+    }
+
+    #[test]
+    fn proof_payload_has_jti_htm_htu_iat() {
+        let key = DpopKey::from_pem_bytes(EC_PEM).unwrap();
+        let (_, payload) = decode(&token_proof(&key));
+        assert_eq!(payload["htm"], "POST");
+        assert_eq!(payload["htu"], TOKEN_URL);
+        let iat = payload["iat"].as_i64().unwrap();
+        assert!((iat - unix_now().unwrap()).abs() <= 5, "{iat}");
+        let jti = payload["jti"].as_str().unwrap();
+        assert!(jti.len() >= 16, "{jti}");
+        assert!(
+            jti.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+            "{jti}"
+        );
+        assert_eq!(keys_of(&payload), ["htm", "htu", "iat", "jti"]);
+    }
+
+    #[test]
+    fn htu_drops_query_and_fragment() {
+        let key = DpopKey::from_pem_bytes(EC_PEM).unwrap();
+        let url =
+            Url::parse("https://x.my.salesforce.com/services/data/v68.0/query?q=SELECT%20Id#frag")
+                .unwrap();
+        let proof = key.proof(&Method::GET, &url, Some("00Dtoken")).unwrap();
+        let (_, payload) = decode(&proof);
+        assert_eq!(payload["htm"], "GET");
+        assert_eq!(
+            payload["htu"],
+            "https://x.my.salesforce.com/services/data/v68.0/query"
+        );
+    }
+
+    #[test]
+    fn ath_is_base64url_sha256_of_the_token() {
+        let key = DpopKey::from_pem_bytes(EC_PEM).unwrap();
+        let url = Url::parse("https://x.my.salesforce.com/services/data/v68.0/limits").unwrap();
+        let proof = key.proof(&Method::GET, &url, Some("00Dtoken!abc")).unwrap();
+        let (_, payload) = decode(&proof);
+        // SHA-256 of the token, computed with Python's `hashlib` and
+        // base64url encoded.
+        assert_eq!(
+            payload["ath"],
+            "89QHkJ911sNvsz8Cc5ffzLGLAsHvCeqLlRL8iM_2uIU"
+        );
+    }
+
+    #[test]
+    fn jti_is_unique_per_proof() {
+        let key = DpopKey::from_pem_bytes(EC_PEM).unwrap();
+        let jtis: HashSet<String> = (0..100)
+            .map(|_| {
+                decode(&token_proof(&key)).1["jti"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(jtis.len(), 100);
+    }
+
+    #[test]
+    fn observed_nonce_is_used_and_shared_by_clones() {
+        let key = DpopKey::from_pem_bytes(EC_PEM).unwrap();
+        let clone = key.clone();
+        assert_eq!(key.nonce(), None);
+
+        let mut headers = HeaderMap::new();
+        headers.insert(DPOP_NONCE_HEADER, HeaderValue::from_static("n1"));
+        key.observe_nonce_from(&headers);
+        assert_eq!(clone.nonce().as_deref(), Some("n1"));
+        assert_eq!(decode(&token_proof(&clone)).1["nonce"], "n1");
+
+        headers.insert(DPOP_NONCE_HEADER, HeaderValue::from_static("n2"));
+        clone.observe_nonce_from(&headers);
+        assert_eq!(decode(&token_proof(&key)).1["nonce"], "n2");
+
+        key.observe_nonce_from(&HeaderMap::new());
+        assert_eq!(clone.nonce().as_deref(), Some("n2"));
+
+        clone.clear_nonce();
+        assert_eq!(key.nonce(), None);
+        assert_eq!(decode(&token_proof(&key)).1.get("nonce"), None);
+    }
+
+    #[test]
+    fn es256_and_rs256_proofs_verify() {
+        for (pem, algorithm) in [(EC_PEM, Algorithm::ES256), (RSA_PEM, Algorithm::RS256)] {
+            let key = DpopKey::from_pem_bytes(pem).unwrap();
+            let proof = token_proof(&key);
+            assert_eq!(decode(&proof).0["alg"], key.algorithm());
+            assert!(signature_verifies(&proof, algorithm), "{algorithm:?}");
+
+            // A signature does not carry over to another proof's message.
+            let (_, signature) = proof.rsplit_once('.').unwrap();
+            let other = token_proof(&key);
+            let (other_message, _) = other.rsplit_once('.').unwrap();
+            let forged = format!("{other_message}.{signature}");
+            assert!(!signature_verifies(&forged, algorithm), "{algorithm:?}");
         }
     }
 }
