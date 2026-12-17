@@ -12,7 +12,7 @@
 //! ```
 //! use cirrus_metadata::{MetadataType, PackageManifest};
 //!
-//! let pkg = PackageManifest::new("66.0")
+//! let pkg = PackageManifest::new("68.0")
 //!     .add(MetadataType::APEX_CLASS, ["Foo", "Bar"])
 //!     .add(MetadataType::CUSTOM_OBJECT, ["Account__c"])
 //!     .all(MetadataType::CUSTOM_TAB);
@@ -34,7 +34,7 @@
 //!         <members>Bar</members>
 //!         <name>ApexClass</name>
 //!     </types>
-//!     <version>66.0</version>
+//!     <version>68.0</version>
 //! </Package>
 //! ```
 //!
@@ -380,7 +380,7 @@ fn hoist_wildcard(members: &mut Vec<String>) {
 impl PackageManifest {
     /// Create a new empty manifest at the given API version.
     ///
-    /// `api_version` is the Salesforce version string (e.g. `"66.0"`).
+    /// `api_version` is the Salesforce version string (e.g. `"68.0"`).
     /// It is emitted as the manifest's `<version>` element — in
     /// `package.xml` and in the SOAP `unpackaged` parameter alike.
     ///
@@ -609,7 +609,7 @@ mod tests {
     #[test]
     fn metadata_type_converts_from_borrowed_strings() {
         let names = vec![String::from("Bot"), String::from("ApexClass")];
-        let mut pkg = PackageManifest::new("66.0");
+        let mut pkg = PackageManifest::new("68.0");
         for name in &names {
             pkg = pkg.all(name.as_str());
         }
@@ -634,7 +634,7 @@ mod tests {
     fn custom_label_is_the_singular_type_for_named_members() {
         assert_eq!(MetadataType::CUSTOM_LABEL.as_str(), "CustomLabel");
         assert_eq!(MetadataType::CUSTOM_LABELS.as_str(), "CustomLabels");
-        let xml = PackageManifest::new("66.0")
+        let xml = PackageManifest::new("68.0")
             .add(MetadataType::CUSTOM_LABEL, ["quoteManual", "quoteAuto"])
             .to_xml();
         assert!(xml.contains("<name>CustomLabel</name>"), "{xml}");
@@ -647,11 +647,11 @@ mod tests {
 
     #[test]
     fn manifest_empty_emits_just_version() {
-        let pkg = PackageManifest::new("66.0");
+        let pkg = PackageManifest::new("68.0");
         let xml = pkg.to_xml();
         assert!(xml.contains("<?xml version=\"1.0\""));
         assert!(xml.contains("<Package xmlns=\"http://soap.sforce.com/2006/04/metadata\">"));
-        assert!(xml.contains("<version>66.0</version>"));
+        assert!(xml.contains("<version>68.0</version>"));
         assert!(xml.contains("</Package>"));
         // No <types> blocks for an empty manifest.
         assert!(!xml.contains("<types>"));
@@ -659,7 +659,7 @@ mod tests {
 
     #[test]
     fn manifest_emits_types_in_insertion_order() {
-        let pkg = PackageManifest::new("66.0")
+        let pkg = PackageManifest::new("68.0")
             .add(MetadataType::APEX_CLASS, ["Foo", "Bar"])
             .add(MetadataType::CUSTOM_OBJECT, ["Account__c"]);
         let xml = pkg.to_xml();
@@ -673,7 +673,7 @@ mod tests {
 
     #[test]
     fn manifest_merges_repeated_type_adds() {
-        let pkg = PackageManifest::new("66.0")
+        let pkg = PackageManifest::new("68.0")
             .add(MetadataType::APEX_CLASS, ["Foo"])
             .add(MetadataType::CUSTOM_OBJECT, ["Acct__c"])
             .add(MetadataType::APEX_CLASS, ["Bar", "Baz"]);
@@ -693,7 +693,7 @@ mod tests {
 
     #[test]
     fn manifest_all_emits_wildcard_member() {
-        let pkg = PackageManifest::new("66.0").all(MetadataType::CUSTOM_TAB);
+        let pkg = PackageManifest::new("68.0").all(MetadataType::CUSTOM_TAB);
         let xml = pkg.to_xml();
         assert!(xml.contains("<members>*</members>"));
         assert!(xml.contains("<name>CustomTab</name>"));
@@ -701,7 +701,7 @@ mod tests {
 
     #[test]
     fn manifest_all_keeps_prior_explicit_members_in_a_second_block() {
-        let pkg = PackageManifest::new("66.0")
+        let pkg = PackageManifest::new("68.0")
             .add(MetadataType::APEX_CLASS, ["Foo", "Bar"])
             .all(MetadataType::APEX_CLASS);
         let xml = pkg.to_xml();
@@ -721,7 +721,7 @@ mod tests {
         // `*` on CustomObject doesn't match standard objects; Salesforce
         // documents naming them in a separate <types> element.
         // SOURCE: https://developer.salesforce.com/docs/atlas.en-us.api_meta.meta/api_meta/meta_profile.htm
-        let pkg = PackageManifest::new("66.0")
+        let pkg = PackageManifest::new("68.0")
             .all(MetadataType::CUSTOM_OBJECT)
             .add(MetadataType::CUSTOM_OBJECT, ["Account"])
             .all(MetadataType::PROFILE);
@@ -741,7 +741,7 @@ mod tests {
 
     #[test]
     fn manifest_repeated_all_collapses_to_single_wildcard() {
-        let pkg = PackageManifest::new("66.0")
+        let pkg = PackageManifest::new("68.0")
             .all(MetadataType::APEX_CLASS)
             .all(MetadataType::APEX_CLASS);
         let xml = pkg.to_xml();
@@ -750,7 +750,7 @@ mod tests {
 
     #[test]
     fn manifest_escapes_special_xml_chars_in_members() {
-        let pkg = PackageManifest::new("66.0").add(MetadataType::APEX_CLASS, ["Foo<&>"]);
+        let pkg = PackageManifest::new("68.0").add(MetadataType::APEX_CLASS, ["Foo<&>"]);
         let xml = pkg.to_xml();
         assert!(xml.contains("<members>Foo&lt;&amp;&gt;</members>"));
         assert!(!xml.contains("Foo<&>"));
@@ -761,7 +761,7 @@ mod tests {
         // Edge case: add() with empty iterator. Emitting <types> with
         // no <members> is invalid per Salesforce's schema; skip
         // silently instead.
-        let pkg = PackageManifest::new("66.0")
+        let pkg = PackageManifest::new("68.0")
             .add(MetadataType::APEX_CLASS, Vec::<String>::new())
             .add(MetadataType::CUSTOM_OBJECT, ["Foo__c"]);
         let xml = pkg.to_xml();
@@ -771,7 +771,7 @@ mod tests {
 
     #[test]
     fn manifest_full_name_emitted_for_packaged_variant() {
-        let pkg = PackageManifest::new("66.0")
+        let pkg = PackageManifest::new("68.0")
             .full_name("MyManagedPackage")
             .add(MetadataType::APEX_CLASS, ["Foo"]);
         let xml = pkg.to_xml();
@@ -786,7 +786,7 @@ mod tests {
     fn manifest_accepts_arbitrary_string_type() {
         // Caller can use a type not in the constants list.
         let pkg =
-            PackageManifest::new("66.0").add(MetadataType::new("ExperimentalType"), ["X1", "X2"]);
+            PackageManifest::new("68.0").add(MetadataType::new("ExperimentalType"), ["X1", "X2"]);
         let xml = pkg.to_xml();
         assert!(xml.contains("<name>ExperimentalType</name>"));
         assert!(xml.contains("<members>X1</members>"));
@@ -794,7 +794,7 @@ mod tests {
 
     #[test]
     fn manifest_entries_iterator_preserves_order() {
-        let pkg = PackageManifest::new("66.0")
+        let pkg = PackageManifest::new("68.0")
             .add(MetadataType::APEX_CLASS, ["Foo"])
             .add(MetadataType::PROFILE, ["Admin"]);
         let entries: Vec<_> = pkg.entries().collect();
@@ -807,12 +807,12 @@ mod tests {
 
     #[test]
     fn soap_inner_uses_met_prefix() {
-        let pkg = PackageManifest::new("66.0").add(MetadataType::APEX_CLASS, ["Foo"]);
+        let pkg = PackageManifest::new("68.0").add(MetadataType::APEX_CLASS, ["Foo"]);
         let inner = pkg.render_soap_inner();
         assert!(inner.contains("<met:types>"));
         assert!(inner.contains("<met:members>Foo</met:members>"));
         assert!(inner.contains("<met:name>ApexClass</met:name>"));
-        assert!(inner.contains("<met:version>66.0</met:version>"));
+        assert!(inner.contains("<met:version>68.0</met:version>"));
         // No XML declaration, no <Package> wrapper.
         assert!(!inner.contains("<?xml"));
         assert!(!inner.contains("<Package"));
@@ -820,7 +820,7 @@ mod tests {
 
     #[test]
     fn soap_inner_escapes_special_chars_in_every_text_node() {
-        let pkg = PackageManifest::new("66.0<")
+        let pkg = PackageManifest::new("68.0<")
             .full_name("Pkg&Name")
             .add(MetadataType::new("Type<X>"), ["Foo<&>"]);
         let inner = pkg.render_soap_inner();
@@ -831,7 +831,7 @@ mod tests {
              <met:members>Foo&lt;&amp;&gt;</met:members>\
              <met:name>Type&lt;X&gt;</met:name>\
              </met:types>\
-             <met:version>66.0&lt;</met:version>"
+             <met:version>68.0&lt;</met:version>"
         );
     }
 }
@@ -864,7 +864,7 @@ mod property_tests {
         /// merge-on-existing behavior is the documented contract.
         #[test]
         fn add_groups_by_type_name(ops in proptest::collection::vec(add_op(), 0..8)) {
-            let mut pkg = PackageManifest::new("66.0");
+            let mut pkg = PackageManifest::new("68.0");
             let mut distinct = std::collections::BTreeSet::new();
             for (ty, members) in &ops {
                 pkg = pkg.add(MetadataType::new(ty.clone()), members.clone());
@@ -886,7 +886,7 @@ mod property_tests {
         fn entries_preserve_first_insertion_order(
             ops in proptest::collection::vec(add_op(), 0..8),
         ) {
-            let mut pkg = PackageManifest::new("66.0");
+            let mut pkg = PackageManifest::new("68.0");
             // Build the expected order: first occurrence of each type, in op order.
             let mut expected: Vec<String> = Vec::new();
             for (ty, members) in &ops {
@@ -908,7 +908,7 @@ mod property_tests {
             ty in name(),
             extra_members in proptest::collection::vec(name(), 0..4),
         ) {
-            let pkg = PackageManifest::new("66.0")
+            let pkg = PackageManifest::new("68.0")
                 .all(MetadataType::new(ty.clone()))
                 .add(MetadataType::new(ty.clone()), extra_members.clone());
             let mut expected = vec!["*".to_string()];
@@ -929,7 +929,7 @@ mod property_tests {
         ) {
             let mut members = extra_members.clone();
             members.push("*".to_string());
-            let pkg = PackageManifest::new("66.0")
+            let pkg = PackageManifest::new("68.0")
                 .add(MetadataType::new(ty.clone()), members);
             let mut expected = vec!["*".to_string()];
             expected.extend(extra_members);
@@ -946,7 +946,7 @@ mod property_tests {
             ty in name(),
             extra_members in proptest::collection::vec(name(), 0..4),
         ) {
-            let pkg = PackageManifest::new("66.0")
+            let pkg = PackageManifest::new("68.0")
                 .add(MetadataType::new(ty.clone()), extra_members.clone())
                 .all(MetadataType::new(ty.clone()))
                 .all(MetadataType::new(ty.clone()));
@@ -965,7 +965,7 @@ mod property_tests {
             ops in proptest::collection::vec(add_op(), 0..8),
             wildcarded in proptest::collection::vec(name(), 0..3),
         ) {
-            let mut pkg = PackageManifest::new("66.0");
+            let mut pkg = PackageManifest::new("68.0");
             for (ty, members) in &ops {
                 pkg = pkg.add(MetadataType::new(ty.clone()), members.clone());
             }

@@ -179,7 +179,7 @@ impl EventMonitoringHandler<'_> {
     /// `LogFile` field on a queried [`EventLogFileRecord`].
     ///
     /// The URL Salesforce returns is instance-relative (e.g.
-    /// `/services/data/v66.0/sobjects/EventLogFile/0AT.../LogFile`),
+    /// `/services/data/v68.0/sobjects/EventLogFile/0AT.../LogFile`),
     /// so it carries the API version of the originating query — same
     /// pattern as `nextRecordsUrl` on [`crate::QueryResult`]. Pass it
     /// through verbatim; the leading `/` is normalized into an
@@ -297,7 +297,7 @@ mod tests {
         let csv = "TIMESTAMP,EVENT_TYPE,USER_ID\n2024-01-01T00:00:00.000Z,API,005xx\n";
         Mock::given(method("GET"))
             .and(path(
-                "/services/data/v66.0/sobjects/EventLogFile/0ATD000000001bROAQ/LogFile",
+                "/services/data/v68.0/sobjects/EventLogFile/0ATD000000001bROAQ/LogFile",
             ))
             .and(header("authorization", "Bearer tok"))
             .and(header("accept", "text/csv"))
@@ -325,10 +325,10 @@ mod tests {
 
         Mock::given(method("GET"))
             .and(path(
-                "/services/data/v66.0/sobjects/EventLogFile/0AT%2Fweird%20id/LogFile",
+                "/services/data/v68.0/sobjects/EventLogFile/0AT%2Fweird%20id/LogFile",
             ))
             .and(path_regex(
-                r"^/services/data/v66\.0/sobjects/EventLogFile/[^/]+/LogFile$",
+                r"^/services/data/v68\.0/sobjects/EventLogFile/[^/]+/LogFile$",
             ))
             .and(header("accept", "text/csv"))
             .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
@@ -347,7 +347,7 @@ mod tests {
     #[tokio::test]
     async fn download_url_accepts_instance_relative_path_from_query() {
         // Mirrors the LogFile field shape from dome_event_log_file_query
-        // doc: a /services/data/v66.0/... path that may carry a
+        // doc: a /services/data/v68.0/... path that may carry a
         // different API version than the client's configured one. The
         // client is built for v61.0 so that rebuilding the path from the
         // client's version, instead of sending it as issued, fails here.
@@ -355,7 +355,7 @@ mod tests {
 
         Mock::given(method("GET"))
             .and(path(
-                "/services/data/v66.0/sobjects/EventLogFile/0ATD000000001bROAQ/LogFile",
+                "/services/data/v68.0/sobjects/EventLogFile/0ATD000000001bROAQ/LogFile",
             ))
             .respond_with(ResponseTemplate::new(200).set_body_string("X,Y\n1,2\n"))
             .expect(1)
@@ -378,7 +378,7 @@ mod tests {
             .unwrap();
         let bytes = sf
             .event_monitoring()
-            .download_url("/services/data/v66.0/sobjects/EventLogFile/0ATD000000001bROAQ/LogFile")
+            .download_url("/services/data/v68.0/sobjects/EventLogFile/0ATD000000001bROAQ/LogFile")
             .await
             .unwrap();
         assert_eq!(&bytes[..], b"X,Y\n1,2\n");
@@ -392,7 +392,7 @@ mod tests {
 
         Mock::given(method("GET"))
             .and(path(
-                "/services/data/v66.0/sobjects/EventLogFile/0ATD000000001bROAQ/LogFile",
+                "/services/data/v68.0/sobjects/EventLogFile/0ATD000000001bROAQ/LogFile",
             ))
             .respond_with(ResponseTemplate::new(200).set_body_string("ok\n"))
             .mount(&server)
@@ -401,7 +401,7 @@ mod tests {
         let sf = fixture(server.uri());
         let bytes = sf
             .event_monitoring()
-            .download_url("services/data/v66.0/sobjects/EventLogFile/0ATD000000001bROAQ/LogFile")
+            .download_url("services/data/v68.0/sobjects/EventLogFile/0ATD000000001bROAQ/LogFile")
             .await
             .unwrap();
         assert_eq!(&bytes[..], b"ok\n");
@@ -413,7 +413,7 @@ mod tests {
 
         Mock::given(method("GET"))
             .and(path(
-                "/services/data/v66.0/sobjects/EventLogFile/0ATD000000001bROAQ/LogFile",
+                "/services/data/v68.0/sobjects/EventLogFile/0ATD000000001bROAQ/LogFile",
             ))
             .respond_with(ResponseTemplate::new(200).set_body_string("ok\n"))
             .mount(&server)
@@ -421,7 +421,7 @@ mod tests {
 
         let sf = fixture(server.uri());
         let absolute = format!(
-            "{}/services/data/v66.0/sobjects/EventLogFile/0ATD000000001bROAQ/LogFile",
+            "{}/services/data/v68.0/sobjects/EventLogFile/0ATD000000001bROAQ/LogFile",
             server.uri()
         );
         let bytes = sf.event_monitoring().download_url(&absolute).await.unwrap();
@@ -459,12 +459,12 @@ mod tests {
         let sf = fixture(server.uri());
 
         for value in [
-            "/services/data/v66.0/query?q=SELECT+Id+FROM+Contact",
-            "/services/data/v66.0/tooling/executeAnonymous/?anonymousBody=System.debug(1);",
-            "/services/data/v66.0/sobjects/EventLogFile/0ATD000000001bROAQ/LogFile?x=1",
-            "/services/data/v66.0/sobjects/Contact/003xx",
-            "/services/data/v66.0/sobjects/EventLogFile/../Contact/003xx/LogFile",
-            "/services/data/v66.0/sobjects/EventLogFile//LogFile",
+            "/services/data/v68.0/query?q=SELECT+Id+FROM+Contact",
+            "/services/data/v68.0/tooling/executeAnonymous/?anonymousBody=System.debug(1);",
+            "/services/data/v68.0/sobjects/EventLogFile/0ATD000000001bROAQ/LogFile?x=1",
+            "/services/data/v68.0/sobjects/Contact/003xx",
+            "/services/data/v68.0/sobjects/EventLogFile/../Contact/003xx/LogFile",
+            "/services/data/v68.0/sobjects/EventLogFile//LogFile",
         ] {
             let err = sf.event_monitoring().download_url(value).await.unwrap_err();
             assert!(
@@ -481,7 +481,7 @@ mod tests {
 
         Mock::given(method("GET"))
             .and(path(
-                "/services/data/v66.0/sobjects/EventLogFile/0ATmissing/LogFile",
+                "/services/data/v68.0/sobjects/EventLogFile/0ATmissing/LogFile",
             ))
             .respond_with(
                 ResponseTemplate::new(404).set_body_json(serde_json::json!([{
@@ -519,7 +519,7 @@ mod tests {
 
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/query"))
+            .and(path("/services/data/v68.0/query"))
             .and(query_param(
                 "q",
                 "SELECT Id, EventType, LogFile, LogDate, LogFileLength FROM EventLogFile",
@@ -530,11 +530,11 @@ mod tests {
                 "records": [{
                     "attributes": {
                         "type": "EventLogFile",
-                        "url": "/services/data/v66.0/sobjects/EventLogFile/0ATD000000001bROAQ"
+                        "url": "/services/data/v68.0/sobjects/EventLogFile/0ATD000000001bROAQ"
                     },
                     "Id": "0ATD000000001bROAQ",
                     "EventType": "API",
-                    "LogFile": "/services/data/v66.0/sobjects/EventLogFile/0ATD000000001bROAQ/LogFile",
+                    "LogFile": "/services/data/v68.0/sobjects/EventLogFile/0ATD000000001bROAQ/LogFile",
                     "LogDate": "2014-03-14T00:00:00.000+0000",
                     "LogFileLength": 2692.0
                 }]
@@ -552,7 +552,7 @@ mod tests {
         assert_eq!(rec.event_type, "API");
         assert_eq!(
             rec.log_file,
-            "/services/data/v66.0/sobjects/EventLogFile/0ATD000000001bROAQ/LogFile"
+            "/services/data/v68.0/sobjects/EventLogFile/0ATD000000001bROAQ/LogFile"
         );
         assert_eq!(rec.log_file_length, Some(2692.0));
         // Hourly fields not selected → None.
@@ -567,7 +567,7 @@ mod tests {
 
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/query"))
+            .and(path("/services/data/v68.0/query"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "totalSize": 1,
                 "done": true,
@@ -575,7 +575,7 @@ mod tests {
                     "attributes": {"type": "EventLogFile"},
                     "Id": "0ATxx",
                     "EventType": "URI",
-                    "LogFile": "/services/data/v66.0/sobjects/EventLogFile/0ATxx/LogFile",
+                    "LogFile": "/services/data/v68.0/sobjects/EventLogFile/0ATxx/LogFile",
                     "LogDate": "2024-03-14T00:00:00.000+0000",
                     "Interval": "Hourly",
                     "Sequence": 3,
@@ -614,7 +614,7 @@ mod tests {
 
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/query"))
+            .and(path("/services/data/v68.0/query"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "totalSize": 1,
                 "done": true,
@@ -622,11 +622,11 @@ mod tests {
                     "attributes": {"type": "EventLogFile"},
                     "Id": "0ATxx",
                     "EventType": "Login",
-                    "LogFile": "/services/data/v66.0/sobjects/EventLogFile/0ATxx/LogFile",
+                    "LogFile": "/services/data/v68.0/sobjects/EventLogFile/0ATxx/LogFile",
                     "LogDate": "2024-03-14T00:00:00.000+0000",
                     "LogFileFieldNames": "EVENT_TYPE,TIMESTAMP,REQUEST_ID,ORGANIZATION_ID,USER_ID",
                     "LogFileFieldTypes": "String,DateTime,String,Id,Id",
-                    "ApiVersion": 66.0
+                    "ApiVersion": 68.0
                 }]
             })))
             .mount(&server)
@@ -649,10 +649,10 @@ mod tests {
             rec.log_file_field_types.as_deref(),
             Some("String,DateTime,String,Id,Id")
         );
-        assert_eq!(rec.api_version, Some(66.0));
+        assert_eq!(rec.api_version, Some(68.0));
     }
 
-    const LOG_PATH: &str = "/services/data/v66.0/sobjects/EventLogFile/0ATD000000001bROAQ/LogFile";
+    const LOG_PATH: &str = "/services/data/v68.0/sobjects/EventLogFile/0ATD000000001bROAQ/LogFile";
 
     fn fixture_with_fast_retries(uri: String) -> Cirrus {
         let auth = Arc::new(StaticTokenAuth::new("tok", uri));
@@ -927,7 +927,7 @@ mod tests {
 
         Mock::given(method("GET"))
             .and(path(
-                "/services/data/v66.0/sobjects/EventLogFile/0ATmissing/LogFile",
+                "/services/data/v68.0/sobjects/EventLogFile/0ATmissing/LogFile",
             ))
             .respond_with(
                 ResponseTemplate::new(404).set_body_json(serde_json::json!([{
@@ -981,7 +981,7 @@ mod tests {
 
     #[tokio::test]
     async fn download_url_stream_sends_the_path_as_issued() {
-        // The client is built for v61.0; the LogFile value names v66.0
+        // The client is built for v61.0; the LogFile value names v68.0
         // and must go out as issued, as `download_url` sends it.
         let server = MockServer::start().await;
 
@@ -1015,8 +1015,8 @@ mod tests {
 
         for value in [
             "https://collector.attacker.example/x",
-            "/services/data/v66.0/query?q=SELECT+Id+FROM+Contact",
-            "/services/data/v66.0/sobjects/Contact/003xx",
+            "/services/data/v68.0/query?q=SELECT+Id+FROM+Contact",
+            "/services/data/v68.0/sobjects/Contact/003xx",
         ] {
             let err = sf
                 .event_monitoring()

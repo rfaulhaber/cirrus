@@ -243,7 +243,7 @@ async fn happy_path_round_trip() {
     let server = MockServer::start().await;
 
     Mock::given(method("POST"))
-        .and(path("/services/Soap/m/66.0"))
+        .and(path("/services/Soap/m/68.0"))
         .and(header("content-type", "text/xml; charset=UTF-8"))
         .and(header("soapaction", "\"\""))
         .respond_with(
@@ -273,7 +273,7 @@ async fn envelope_includes_session_token_and_operation_name() {
     let server = MockServer::start().await;
 
     Mock::given(method("POST"))
-        .and(path("/services/Soap/m/66.0"))
+        .and(path("/services/Soap/m/68.0"))
         .and(wiremock::matchers::body_string_contains(
             "<met:sessionId>my-secret-token</met:sessionId>",
         ))
@@ -637,7 +637,7 @@ async fn request_builder_escape_hatch_returns_post_with_soap_headers() {
     let md = MetadataClient::builder().auth(auth).build().unwrap();
 
     Mock::given(method("POST"))
-        .and(path("/services/Soap/m/66.0"))
+        .and(path("/services/Soap/m/68.0"))
         .and(header("soapaction", "\"\""))
         .and(header("content-type", "text/xml; charset=UTF-8"))
         .respond_with(ResponseTemplate::new(200).set_body_string("<ok/>"))
@@ -1203,13 +1203,13 @@ async fn a_retry_after_beyond_max_delay_ends_the_retry_loop() {
 #[test]
 fn build_rejects_an_api_version_that_is_not_a_bare_number() {
     // SOAP endpoint paths carry the bare `XX.X` form. The REST client's
-    // `v66.0` and anything with path characters would otherwise build a
+    // `v68.0` and anything with path characters would otherwise build a
     // URL the server does not serve, or one outside `/services/Soap/m/`.
     let auth = Arc::new(StaticTokenAuth::new(
         "tok",
         "https://my-org.my.salesforce.com",
     ));
-    for bad in ["v66.0", "66", "66.0/../x", "latest", ""] {
+    for bad in ["v68.0", "68", "68.0/../x", "latest", ""] {
         let err = MetadataClient::builder()
             .auth(auth.clone())
             .api_version(bad)
@@ -1222,7 +1222,7 @@ fn build_rejects_an_api_version_that_is_not_a_bare_number() {
             other => panic!("{bad:?}: expected InvalidArgument, got {other:?}"),
         }
     }
-    for good in ["58.0", "66.0", "100.0"] {
+    for good in ["58.0", "68.0", "100.0"] {
         MetadataClient::builder()
             .auth(auth.clone())
             .api_version(good)
@@ -1392,7 +1392,7 @@ async fn call_options_client_rides_on_a_call_after_the_session_header() {
         .await;
 
     let md = client_with_call_options(&server, "cirrus-tests/1.0");
-    md.list_metadata(apex_class_query(), "66.0").await.unwrap();
+    md.list_metadata(apex_class_query(), "68.0").await.unwrap();
 }
 
 #[tokio::test]
@@ -1408,7 +1408,7 @@ async fn call_options_client_is_xml_escaped() {
         .await;
 
     let md = client_with_call_options(&server, "a<b");
-    md.list_metadata(apex_class_query(), "66.0").await.unwrap();
+    md.list_metadata(apex_class_query(), "68.0").await.unwrap();
 }
 
 #[tokio::test]
@@ -1430,7 +1430,7 @@ async fn a_client_without_call_options_sends_none() {
         .await;
 
     let md = client_for(&server, Arc::new(StaticTokenAuth::new("tok", server.uri())));
-    md.list_metadata(apex_class_query(), "66.0").await.unwrap();
+    md.list_metadata(apex_class_query(), "68.0").await.unwrap();
 }
 
 /// SOURCE: API 66.0 Metadata WSDL (sforce.660.metadata.wsdl): the

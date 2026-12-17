@@ -527,7 +527,7 @@ mod tests {
             status: 502,
             errors: vec![],
             raw: Some(format!(
-                "Bad Gateway — upstream rejected:\nGET /services/data/v66.0/query?q=SELECT+Id\nAuthorization: Bearer {token}\n"
+                "Bad Gateway — upstream rejected:\nGET /services/data/v68.0/query?q=SELECT+Id\nAuthorization: Bearer {token}\n"
             )),
             retry_after: None,
         }
@@ -540,7 +540,7 @@ mod tests {
         assert!(raw.contains("[redacted]"));
         // Everything else about the page is still there to debug with.
         assert!(raw.contains("Bad Gateway"));
-        assert!(raw.contains("/services/data/v66.0/query"));
+        assert!(raw.contains("/services/data/v68.0/query"));
         assert!(!err.to_string().contains(token));
     }
 
@@ -601,7 +601,7 @@ mod tests {
         let err = CirrusError::InvalidResponse(format!(
             "endpoint returned 200 but the body did not deserialize into the requested type: \
              expected value at line 1 column 1; body starts: \
-             <html>GET /services/data/v66.0/limits Authorization: Bearer {token}</html>"
+             <html>GET /services/data/v68.0/limits Authorization: Bearer {token}</html>"
         ))
         .redact_secrets(token);
 
@@ -613,7 +613,7 @@ mod tests {
             "token survived redaction: {message}"
         );
         assert!(message.contains("[redacted]"));
-        assert!(message.contains("/services/data/v66.0/limits"));
+        assert!(message.contains("/services/data/v68.0/limits"));
         assert!(!err.to_string().contains(token));
     }
 

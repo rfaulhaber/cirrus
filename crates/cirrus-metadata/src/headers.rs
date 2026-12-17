@@ -177,7 +177,7 @@ pub struct SoapResponseHeaders {
 
 // Wire-shape provenance (api_meta doc page IDs): `meta_calloptions`
 // documents `client` ("A value that identifies an API client"); the
-// element layout is `CallOptions{client: string}` in the API 66.0
+// element layout is `CallOptions{client: string}` in the API 68.0
 // Metadata WSDL (sforce.660.metadata.wsdl).
 pub(crate) fn render_call_options(client: &str, out: &mut String) {
     out.push_str("<met:CallOptions><met:client>");

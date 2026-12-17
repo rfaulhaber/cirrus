@@ -71,7 +71,7 @@ async fn deploy_sends_zip_base64_and_returns_async_result() {
     let server = MockServer::start().await;
 
     Mock::given(method("POST"))
-        .and(path("/services/Soap/m/66.0"))
+        .and(path("/services/Soap/m/68.0"))
         // Base64 of "PKzip" is "UEt6aXA=" — assert the bytes were
         // base64-encoded before going on the wire.
         .and(body_string_contains("<met:ZipFile>UEt6aXA="))
@@ -189,7 +189,7 @@ async fn check_deploy_status_parses_full_deploy_result() {
     // files included in this deployment." and "zipSize | long | The
     // size of the unzipped deployment folder in bytes." Both are
     // available in API version 64.0 and later, so both are live at the
-    // 66.0 default this client targets.
+    // 68.0 default this client targets.
     assert_eq!(result.num_files, 12);
     assert_eq!(result.zip_size, 18_342_211);
     let details = result.details.unwrap();
@@ -690,7 +690,7 @@ async fn retrieve_sends_unpackaged_manifest_and_returns_async_result() {
         .and(body_string_contains("<met:retrieve>"))
         .and(body_string_contains("<met:RetrieveRequest>"))
         .and(body_string_contains(
-            "<met:apiVersion>66.0</met:apiVersion>",
+            "<met:apiVersion>68.0</met:apiVersion>",
         ))
         .and(body_string_contains("<met:members>MyClass</met:members>"))
         .and(body_string_contains("<met:name>ApexClass</met:name>"))
@@ -713,9 +713,9 @@ async fn retrieve_sends_unpackaged_manifest_and_returns_async_result() {
 
     let md = client_against(&server);
     let req = RetrieveRequest {
-        api_version: "66.0".into(),
+        api_version: "68.0".into(),
         single_package: true,
-        unpackaged: Some(PackageManifest::new("66.0").add(MetadataType::APEX_CLASS, ["MyClass"])),
+        unpackaged: Some(PackageManifest::new("68.0").add(MetadataType::APEX_CLASS, ["MyClass"])),
         ..Default::default()
     };
     let result = md.retrieve(req).await.unwrap();
@@ -754,10 +754,10 @@ async fn retrieve_sends_root_types_with_dependencies() {
 
     let md = client_against(&server);
     let req = RetrieveRequest {
-        api_version: "66.0".into(),
+        api_version: "68.0".into(),
         single_package: true,
         root_types_with_dependencies: vec!["Bot".into()],
-        unpackaged: Some(PackageManifest::new("66.0").add(MetadataType::new("Bot"), ["MyBot"])),
+        unpackaged: Some(PackageManifest::new("68.0").add(MetadataType::new("Bot"), ["MyBot"])),
         ..Default::default()
     };
     let result = md.retrieve(req).await.unwrap();

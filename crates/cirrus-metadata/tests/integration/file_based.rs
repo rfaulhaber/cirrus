@@ -52,7 +52,7 @@ fn build_zip(files: &[(&str, &[u8])]) -> Bytes {
 }
 
 /// Strips the optional `v` prefix from a REST-style API version
-/// (`"v66.0"` → `"66.0"`). The SOAP Metadata API and `package.xml`
+/// (`"v68.0"` → `"68.0"`). The SOAP Metadata API and `package.xml`
 /// both use the bare numeric form.
 fn pkg_version(md: &MetadataClient) -> String {
     md.api_version().trim_start_matches('v').to_string()

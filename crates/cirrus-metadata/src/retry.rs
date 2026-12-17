@@ -477,7 +477,7 @@ mod tests {
             .no_proxy()
             .build()
             .unwrap()
-            .post("not a url/services/Soap/m/66.0")
+            .post("not a url/services/Soap/m/68.0")
             .send()
             .await
             .unwrap_err()

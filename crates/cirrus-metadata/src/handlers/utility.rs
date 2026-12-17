@@ -63,7 +63,7 @@ impl SoapOperation for ListMetadataOp<'_> {
             out.push_str("</met:type>");
             out.push_str("</met:queries>");
         }
-        // Salesforce parses asOfVersion as XSD double; "66.0" is the
+        // Salesforce parses asOfVersion as XSD double; "68.0" is the
         // canonical form. We accept any string the caller provides and
         // let the server validate.
         out.push_str("<met:asOfVersion>");
@@ -136,7 +136,7 @@ impl MetadataClient {
     /// wire. For broader enumeration, batch into multiple calls.
     ///
     /// `as_of_version` controls the API version used to evaluate the
-    /// queries (e.g. `"66.0"`); this matters when types/fields are added
+    /// queries (e.g. `"68.0"`); this matters when types/fields are added
     /// or removed across releases. Pass [`Self::api_version`] to use the
     /// client's configured version.
     ///
@@ -176,7 +176,7 @@ impl MetadataClient {
     /// deploy zips should reference this rather than hard-coding the
     /// list.
     ///
-    /// `as_of_version` is the API version of the catalog (e.g. `"66.0"`).
+    /// `as_of_version` is the API version of the catalog (e.g. `"68.0"`).
     /// Pass the version your tooling targets so newly-added types in
     /// newer versions don't surface unexpectedly.
     ///
@@ -245,14 +245,14 @@ mod tests {
                     folder: Some("SharedDashboards".into()),
                 },
             ],
-            as_of_version: "66.0",
+            as_of_version: "68.0",
         };
         let body = op.render_body().unwrap();
         assert!(body.contains("<met:queries><met:type>ApexClass</met:type></met:queries>"));
         assert!(body.contains(
             "<met:queries><met:folder>SharedDashboards</met:folder><met:type>Dashboard</met:type></met:queries>"
         ));
-        assert!(body.contains("<met:asOfVersion>66.0</met:asOfVersion>"));
+        assert!(body.contains("<met:asOfVersion>68.0</met:asOfVersion>"));
     }
 
     #[test]
@@ -262,7 +262,7 @@ mod tests {
                 type_name: "Type<>".into(),
                 folder: Some("Folder&Co".into()),
             }],
-            as_of_version: "66.0",
+            as_of_version: "68.0",
         };
         let body = op.render_body().unwrap();
         assert!(body.contains("<met:folder>Folder&amp;Co</met:folder>"));

@@ -533,7 +533,7 @@ mod tests {
             .no_proxy()
             .build()
             .unwrap()
-            .get("not a url/services/data/v66.0/limits")
+            .get("not a url/services/data/v68.0/limits")
             .send()
             .await
             .unwrap_err()

@@ -88,7 +88,7 @@ impl<'a> CompositeHandler<'a> {
     /// `body` is any [`Serialize`] value matching Salesforce's documented
     /// shape — typically a [`BatchRequest`] from this crate, or a hand-rolled
     /// `serde_json::json!({...})`. Sub-request URLs must include their own
-    /// API version prefix (e.g. `"v66.0/sobjects/Account/001…"`).
+    /// API version prefix (e.g. `"v68.0/sobjects/Account/001…"`).
     ///
     /// Sub-requests execute serially in submission order. A sub-request that
     /// fails does *not* roll back commits made by earlier sub-requests; the
@@ -105,12 +105,12 @@ impl<'a> CompositeHandler<'a> {
     ///     batch_requests: vec![
     ///         BatchSubrequest {
     ///             method: "GET".into(),
-    ///             url: "v66.0/limits".into(),
+    ///             url: "v68.0/limits".into(),
     ///             rich_input: None,
     ///         },
     ///         BatchSubrequest {
     ///             method: "PATCH".into(),
-    ///             url: "v66.0/sobjects/Account/001xx".into(),
+    ///             url: "v68.0/sobjects/Account/001xx".into(),
     ///             rich_input: Some(json!({"Name": "Acme"})),
     ///         },
     ///     ],
@@ -248,14 +248,14 @@ impl<'a> CompositeHandler<'a> {
     ///     composite_request: vec![
     ///         CompositeSubrequest {
     ///             method: "POST".into(),
-    ///             url: "/services/data/v66.0/sobjects/Account".into(),
+    ///             url: "/services/data/v68.0/sobjects/Account".into(),
     ///             reference_id: "NewAccount".into(),
     ///             body: Some(json!({"Name": "Acme"})),
     ///             http_headers: None,
     ///         },
     ///         CompositeSubrequest {
     ///             method: "POST".into(),
-    ///             url: "/services/data/v66.0/sobjects/Contact".into(),
+    ///             url: "/services/data/v68.0/sobjects/Contact".into(),
     ///             reference_id: "NewContact".into(),
     ///             body: Some(json!({
     ///                 "AccountId": "@{NewAccount.id}",
@@ -317,14 +317,14 @@ impl<'a> CompositeHandler<'a> {
     ///         composite_request: vec![
     ///             CompositeSubrequest {
     ///                 method: "POST".into(),
-    ///                 url: "/services/data/v66.0/sobjects/Account".into(),
+    ///                 url: "/services/data/v68.0/sobjects/Account".into(),
     ///                 reference_id: "account".into(),
     ///                 body: Some(json!({"Name": "Acme"})),
     ///                 http_headers: None,
     ///             },
     ///             CompositeSubrequest {
     ///                 method: "POST".into(),
-    ///                 url: "/services/data/v66.0/sobjects/Contact".into(),
+    ///                 url: "/services/data/v68.0/sobjects/Contact".into(),
     ///                 reference_id: "contact".into(),
     ///                 body: Some(json!({
     ///                     "LastName": "Doe",
@@ -1087,7 +1087,7 @@ pub struct BatchRequest {
 ///
 /// `url` is the sub-request target as Salesforce dispatches it under
 /// `/services/data/`. It must include the API version prefix
-/// (e.g. `"v66.0/sobjects/Account/001…"`); sub-request URLs do *not* go
+/// (e.g. `"v68.0/sobjects/Account/001…"`); sub-request URLs do *not* go
 /// through the SDK's normal path resolution.
 ///
 /// `binaryPartName` / `binaryPartNameAlias` are not exposed here, and a
@@ -1164,18 +1164,18 @@ mod tests {
             "batchRequests": [
                 {
                     "method": "PATCH",
-                    "url": "v66.0/sobjects/Account/001xx",
+                    "url": "v68.0/sobjects/Account/001xx",
                     "richInput": {"Name": "NewName"}
                 },
                 {
                     "method": "GET",
-                    "url": "v66.0/sobjects/Account/001xx?fields=Name"
+                    "url": "v68.0/sobjects/Account/001xx?fields=Name"
                 }
             ]
         });
 
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite/batch"))
+            .and(path("/services/data/v68.0/composite/batch"))
             .and(header("authorization", "Bearer tok"))
             .and(body_json(request_body.clone()))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -1212,18 +1212,18 @@ mod tests {
             "batchRequests": [
                 {
                     "method": "PATCH",
-                    "url": "v66.0/sobjects/account/001D000000K0fXOIAZ",
+                    "url": "v68.0/sobjects/account/001D000000K0fXOIAZ",
                     "richInput": {"Name": "NewName"}
                 },
                 {
                     "method": "GET",
-                    "url": "v66.0/sobjects/account/001D000000K0fXOIAZ?fields=Name,BillingPostalCode"
+                    "url": "v68.0/sobjects/account/001D000000K0fXOIAZ?fields=Name,BillingPostalCode"
                 }
             ]
         });
 
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite/batch"))
+            .and(path("/services/data/v68.0/composite/batch"))
             .and(body_json(expected_body))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "hasErrors": false,
@@ -1237,12 +1237,12 @@ mod tests {
             batch_requests: vec![
                 BatchSubrequest {
                     method: "PATCH".into(),
-                    url: "v66.0/sobjects/account/001D000000K0fXOIAZ".into(),
+                    url: "v68.0/sobjects/account/001D000000K0fXOIAZ".into(),
                     rich_input: Some(json!({"Name": "NewName"})),
                 },
                 BatchSubrequest {
                     method: "GET".into(),
-                    url: "v66.0/sobjects/account/001D000000K0fXOIAZ?fields=Name,BillingPostalCode"
+                    url: "v68.0/sobjects/account/001D000000K0fXOIAZ?fields=Name,BillingPostalCode"
                         .into(),
                     rich_input: None,
                 },
@@ -1259,10 +1259,10 @@ mod tests {
 
         // haltOnError is present and `true` in the body.
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite/batch"))
+            .and(path("/services/data/v68.0/composite/batch"))
             .and(body_json(json!({
                 "batchRequests": [
-                    {"method": "GET", "url": "v66.0/limits"}
+                    {"method": "GET", "url": "v68.0/limits"}
                 ],
                 "haltOnError": true
             })))
@@ -1277,7 +1277,7 @@ mod tests {
         let req = BatchRequest {
             batch_requests: vec![BatchSubrequest {
                 method: "GET".into(),
-                url: "v66.0/limits".into(),
+                url: "v68.0/limits".into(),
                 rich_input: None,
             }],
             halt_on_error: Some(true),
@@ -1293,12 +1293,12 @@ mod tests {
 
         let body_without_halt = json!({
             "batchRequests": [
-                {"method": "GET", "url": "v66.0/limits"}
+                {"method": "GET", "url": "v68.0/limits"}
             ]
         });
 
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite/batch"))
+            .and(path("/services/data/v68.0/composite/batch"))
             .and(body_json(body_without_halt))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "hasErrors": false,
@@ -1311,7 +1311,7 @@ mod tests {
         let req = BatchRequest {
             batch_requests: vec![BatchSubrequest {
                 method: "GET".into(),
-                url: "v66.0/limits".into(),
+                url: "v68.0/limits".into(),
                 rich_input: None,
             }],
             halt_on_error: None,
@@ -1326,7 +1326,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite/batch"))
+            .and(path("/services/data/v68.0/composite/batch"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "hasErrors": true,
                 "results": [
@@ -1378,7 +1378,7 @@ mod tests {
         });
 
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite/tree/Account"))
+            .and(path("/services/data/v68.0/composite/tree/Account"))
             .and(header("authorization", "Bearer tok"))
             .and(body_json(request_body.clone()))
             .respond_with(ResponseTemplate::new(201).set_body_json(json!({
@@ -1412,7 +1412,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite/tree/Account"))
+            .and(path("/services/data/v68.0/composite/tree/Account"))
             .respond_with(ResponseTemplate::new(400).set_body_json(json!({
                 "hasErrors": true,
                 "results": [{
@@ -1450,8 +1450,8 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite/tree/a%2Fb=c%20d"))
-            .and(path_regex(r"^/services/data/v66\.0/composite/tree/[^/]+$"))
+            .and(path("/services/data/v68.0/composite/tree/a%2Fb=c%20d"))
+            .and(path_regex(r"^/services/data/v68\.0/composite/tree/[^/]+$"))
             .respond_with(ResponseTemplate::new(201).set_body_json(json!({
                 "hasErrors": false,
                 "results": []
@@ -1475,7 +1475,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite/tree/Account"))
+            .and(path("/services/data/v68.0/composite/tree/Account"))
             .respond_with(ResponseTemplate::new(400).set_body_string("<html>blocked</html>"))
             .mount(&server)
             .await;
@@ -1508,7 +1508,7 @@ mod tests {
         // `"httpHeaders" : { "If-Modified-Since" : "Tue, 31 May 2016 18:00:00 GMT" }`.
         let sub = CompositeSubrequest {
             method: "GET".into(),
-            url: "/services/data/v66.0/sobjects/Account/describe".into(),
+            url: "/services/data/v68.0/sobjects/Account/describe".into(),
             reference_id: "AccountMetadata".into(),
             body: None,
             http_headers: Some(BTreeMap::from([
@@ -1536,7 +1536,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite/tree/Account"))
+            .and(path("/services/data/v68.0/composite/tree/Account"))
             .respond_with(ResponseTemplate::new(400).set_body_json(json!([{
                 "message": "Invalid request: missing 'records'",
                 "errorCode": "INVALID_REQUEST"
@@ -1568,7 +1568,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite/batch"))
+            .and(path("/services/data/v68.0/composite/batch"))
             .respond_with(ResponseTemplate::new(400).set_body_json(json!([{
                 "message": "Invalid HTTP method: BOGUS",
                 "errorCode": "JSON_PARSER_ERROR"
@@ -1579,7 +1579,7 @@ mod tests {
         let sf = fixture(server.uri());
         let err = sf
             .composite()
-            .batch(&json!({"batchRequests": [{"method": "BOGUS", "url": "v66.0/limits"}]}))
+            .batch(&json!({"batchRequests": [{"method": "BOGUS", "url": "v68.0/limits"}]}))
             .await
             .unwrap_err();
         match err {
@@ -1599,13 +1599,13 @@ mod tests {
             "compositeRequest": [
                 {
                     "method": "POST",
-                    "url": "/services/data/v66.0/sobjects/Account",
+                    "url": "/services/data/v68.0/sobjects/Account",
                     "referenceId": "NewAccount",
                     "body": {"Name": "Acme"}
                 },
                 {
                     "method": "POST",
-                    "url": "/services/data/v66.0/sobjects/Contact",
+                    "url": "/services/data/v68.0/sobjects/Contact",
                     "referenceId": "NewContact",
                     "body": {"AccountId": "@{NewAccount.id}", "LastName": "Doe"}
                 }
@@ -1613,20 +1613,20 @@ mod tests {
         });
 
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite"))
+            .and(path("/services/data/v68.0/composite"))
             .and(header("authorization", "Bearer tok"))
             .and(body_json(request_body.clone()))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "compositeResponse": [
                     {
                         "body": {"id": "001xx", "success": true, "errors": []},
-                        "httpHeaders": {"Location": "/services/data/v66.0/sobjects/Account/001xx"},
+                        "httpHeaders": {"Location": "/services/data/v68.0/sobjects/Account/001xx"},
                         "httpStatusCode": 201,
                         "referenceId": "NewAccount"
                     },
                     {
                         "body": {"id": "003yy", "success": true, "errors": []},
-                        "httpHeaders": {"Location": "/services/data/v66.0/sobjects/Contact/003yy"},
+                        "httpHeaders": {"Location": "/services/data/v68.0/sobjects/Contact/003yy"},
                         "httpStatusCode": 201,
                         "referenceId": "NewContact"
                     }
@@ -1646,7 +1646,7 @@ mod tests {
                 .http_headers
                 .get("Location")
                 .and_then(|v| v.to_str().ok()),
-            Some("/services/data/v66.0/sobjects/Account/001xx")
+            Some("/services/data/v68.0/sobjects/Account/001xx")
         );
     }
 
@@ -1659,7 +1659,7 @@ mod tests {
         let expected_body = json!({
             "compositeRequest": [{
                 "method": "POST",
-                "url": "/services/data/v66.0/sobjects/Account",
+                "url": "/services/data/v68.0/sobjects/Account",
                 "referenceId": "refAccount",
                 "body": {"Name": "Sample Account"}
             }],
@@ -1667,7 +1667,7 @@ mod tests {
         });
 
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite"))
+            .and(path("/services/data/v68.0/composite"))
             .and(body_json(expected_body))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "compositeResponse": []
@@ -1679,7 +1679,7 @@ mod tests {
         let req = CompositeRequest {
             composite_request: vec![CompositeSubrequest {
                 method: "POST".into(),
-                url: "/services/data/v66.0/sobjects/Account".into(),
+                url: "/services/data/v68.0/sobjects/Account".into(),
                 reference_id: "refAccount".into(),
                 body: Some(json!({"Name": "Sample Account"})),
                 http_headers: None,
@@ -1699,13 +1699,13 @@ mod tests {
         let expected_body = json!({
             "compositeRequest": [{
                 "method": "GET",
-                "url": "/services/data/v66.0/limits",
+                "url": "/services/data/v68.0/limits",
                 "referenceId": "L"
             }]
         });
 
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite"))
+            .and(path("/services/data/v68.0/composite"))
             .and(body_json(expected_body))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "compositeResponse": []
@@ -1717,7 +1717,7 @@ mod tests {
         let req = CompositeRequest {
             composite_request: vec![CompositeSubrequest {
                 method: "GET".into(),
-                url: "/services/data/v66.0/limits".into(),
+                url: "/services/data/v68.0/limits".into(),
                 reference_id: "L".into(),
                 body: None,
                 http_headers: None,
@@ -1736,7 +1736,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite"))
+            .and(path("/services/data/v68.0/composite"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "compositeResponse": [
                     {
@@ -1778,7 +1778,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite"))
+            .and(path("/services/data/v68.0/composite"))
             .respond_with(ResponseTemplate::new(400).set_body_json(json!([{
                 "message": "Duplicate referenceId: ref1",
                 "errorCode": "INVALID_INPUT"
@@ -1909,7 +1909,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite/graph"))
+            .and(path("/services/data/v68.0/composite/graph"))
             .and(header("authorization", "Bearer tok"))
             .and(header("content-type", "application/json"))
             .and(body_json(documented_graph_request()))
@@ -2005,7 +2005,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite/graph"))
+            .and(path("/services/data/v68.0/composite/graph"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "graphs": [{
                     "graphId": "1",
@@ -2046,7 +2046,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite/graph"))
+            .and(path("/services/data/v68.0/composite/graph"))
             .respond_with(ResponseTemplate::new(400).set_body_json(json!([{
                 "message": "Graph ID must be unique: 1",
                 "errorCode": "INVALID_INPUT"
@@ -2082,7 +2082,7 @@ mod tests {
         });
 
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite/sobjects"))
+            .and(path("/services/data/v68.0/composite/sobjects"))
             .and(header("authorization", "Bearer tok"))
             .and(body_json(request_body.clone()))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([
@@ -2111,7 +2111,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("PATCH"))
-            .and(path("/services/data/v66.0/composite/sobjects"))
+            .and(path("/services/data/v68.0/composite/sobjects"))
             .and(body_json(json!({
                 "allOrNone": true,
                 "records": [
@@ -2146,7 +2146,7 @@ mod tests {
 
         Mock::given(method("PATCH"))
             .and(path(
-                "/services/data/v66.0/composite/sobjects/Account/External_Id__c",
+                "/services/data/v68.0/composite/sobjects/Account/External_Id__c",
             ))
             .and(body_json(json!({
                 "allOrNone": false,
@@ -2196,7 +2196,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("DELETE"))
-            .and(path("/services/data/v66.0/composite/sobjects"))
+            .and(path("/services/data/v68.0/composite/sobjects"))
             .and(wiremock::matchers::query_param("ids", "001xx,001yy"))
             .and(wiremock::matchers::query_param("allOrNone", "false"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([
@@ -2224,7 +2224,7 @@ mod tests {
         // them.
         let server = MockServer::start().await;
         Mock::given(method("DELETE"))
-            .and(path("/services/data/v66.0/composite/sobjects"))
+            .and(path("/services/data/v68.0/composite/sobjects"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([
                 {"id": "001xx", "success": true, "errors": []},
                 {"id": "001yy", "success": true, "errors": []}
@@ -2256,7 +2256,7 @@ mod tests {
         // Salesforce surfaces missing records as `null` at the corresponding
         // index — preserving 1:1 alignment with the input ids.
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/composite/sobjects/Account"))
+            .and(path("/services/data/v68.0/composite/sobjects/Account"))
             .and(wiremock::matchers::query_param(
                 "ids",
                 "001xx,missing,001yy",
@@ -2295,7 +2295,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/composite/sobjects/Account"))
+            .and(path("/services/data/v68.0/composite/sobjects/Account"))
             .and(|request: &wiremock::Request| {
                 request.url.query()
                     == Some("ids=001xx000003DGb1AAG,001xx000003DGb0AAG&fields=id,name")
@@ -2330,7 +2330,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/composite/sobjects/Account"))
+            .and(path("/services/data/v68.0/composite/sobjects/Account"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([null, null])))
             .mount(&server)
             .await;
@@ -2382,7 +2382,7 @@ mod tests {
         // bytes and push it over.
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/composite/sobjects/Account"))
+            .and(path("/services/data/v68.0/composite/sobjects/Account"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
             .expect(1)
             .mount(&server)
@@ -2408,7 +2408,7 @@ mod tests {
     async fn sobjects_retrieve_accepts_owned_id_and_field_lists() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/composite/sobjects/Account"))
+            .and(path("/services/data/v68.0/composite/sobjects/Account"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([null, null])))
             .expect(3)
             .mount(&server)
@@ -2449,7 +2449,7 @@ mod tests {
 
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/composite/sobjects/Account"))
+            .and(path("/services/data/v68.0/composite/sobjects/Account"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([
                 {"attributes": {"type": "Account"}, "Id": "001xx"},
                 null
@@ -2474,7 +2474,7 @@ mod tests {
         // the high-cardinality (>800 ids) variant of retrieve.
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite/sobjects/Account"))
+            .and(path("/services/data/v68.0/composite/sobjects/Account"))
             .and(body_json(json!({
                 "ids": ["001xx", "missing"],
                 "fields": ["Id", "Name"]
@@ -2503,7 +2503,7 @@ mod tests {
         // lists.
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite/sobjects/Account"))
+            .and(path("/services/data/v68.0/composite/sobjects/Account"))
             .and(body_json(json!({
                 "ids": ["001xx", "001yy"],
                 "fields": ["Id", "Name"]
@@ -2535,13 +2535,13 @@ mod tests {
     async fn sobjects_typed_variants_take_the_result_type_as_their_only_turbofish_parameter() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/composite/sobjects/Account"))
+            .and(path("/services/data/v68.0/composite/sobjects/Account"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([null])))
             .expect(1)
             .mount(&server)
             .await;
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite/sobjects/Account"))
+            .and(path("/services/data/v68.0/composite/sobjects/Account"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([null])))
             .expect(1)
             .mount(&server)
@@ -2573,14 +2573,14 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite/sobjects/Account"))
+            .and(path("/services/data/v68.0/composite/sobjects/Account"))
             .respond_with(ResponseTemplate::new(503))
             .up_to_n_times(1)
             .expect(1)
             .mount(&server)
             .await;
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite/sobjects/Account"))
+            .and(path("/services/data/v68.0/composite/sobjects/Account"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([
                 {"attributes": {"type": "Account"}, "Id": "001xx", "Name": "Acme"}
             ])))
@@ -2605,7 +2605,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite/sobjects"))
+            .and(path("/services/data/v68.0/composite/sobjects"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([
                 {"id": "001xx", "success": true, "errors": []},
                 {"success": false, "errors": [{
@@ -2735,7 +2735,7 @@ mod tests {
         // the field values and the response ids are invented.
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite/sobjects"))
+            .and(path("/services/data/v68.0/composite/sobjects"))
             .and(body_json(json!({
                 "allOrNone": false,
                 "records": [
@@ -2763,7 +2763,7 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("PATCH"))
             .and(path(
-                "/services/data/v66.0/composite/sobjects/Account/MyExtId__c",
+                "/services/data/v68.0/composite/sobjects/Account/MyExtId__c",
             ))
             .and(body_json(collections_upsert_request_example()))
             .respond_with(
@@ -2804,7 +2804,7 @@ mod tests {
             })
         };
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite/sobjects"))
+            .and(path("/services/data/v68.0/composite/sobjects"))
             .and(body_json(expected(true)))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([
                 {"id": "001xx0000000001", "success": true, "errors": []}
@@ -2813,7 +2813,7 @@ mod tests {
             .mount(&server)
             .await;
         Mock::given(method("PATCH"))
-            .and(path("/services/data/v66.0/composite/sobjects"))
+            .and(path("/services/data/v68.0/composite/sobjects"))
             .and(body_json(expected(false)))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([
                 {"id": "001xx0000000001", "success": true, "errors": []}
@@ -2879,7 +2879,7 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("PATCH"))
             .and(path(
-                "/services/data/v66.0/composite/sobjects/Account/MyExtId__c",
+                "/services/data/v68.0/composite/sobjects/Account/MyExtId__c",
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
             .expect(1)
@@ -3019,7 +3019,7 @@ mod tests {
         // a parsed body would hide a duplicated `attributes` key.
         let server = MockServer::start().await;
         Mock::given(method("PATCH"))
-            .and(path("/services/data/v66.0/composite/sobjects"))
+            .and(path("/services/data/v68.0/composite/sobjects"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([
                 {"id": "001D000000INjVeIAL", "success": true, "errors": []},
                 {"id": "001D000000INjVfIAL", "success": true, "errors": []}
@@ -3031,7 +3031,7 @@ mod tests {
             json!({
                 "attributes": {
                     "type": "Account",
-                    "url": "/services/data/v66.0/sobjects/Account/001D000000INjVeIAL"
+                    "url": "/services/data/v68.0/sobjects/Account/001D000000INjVeIAL"
                 },
                 "Id": "001D000000INjVeIAL",
                 "Name": "asdasdasd"
@@ -3039,7 +3039,7 @@ mod tests {
             json!({
                 "attributes": {
                     "type": "Account",
-                    "url": "/services/data/v66.0/sobjects/Account/001D000000INjVfIAL"
+                    "url": "/services/data/v68.0/sobjects/Account/001D000000INjVfIAL"
                 },
                 "Id": "001D000000INjVfIAL",
                 "Name": "Acme"
@@ -3075,7 +3075,7 @@ mod tests {
         // show an `attributes` member without a `type`.
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite/sobjects"))
+            .and(path("/services/data/v68.0/composite/sobjects"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
             .expect(1)
             .mount(&server)
@@ -3104,7 +3104,7 @@ mod tests {
         // `attributes: Option<_>` field is `None` serializes it as `null`.
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/composite/sobjects"))
+            .and(path("/services/data/v68.0/composite/sobjects"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
             .expect(1)
             .mount(&server)
@@ -3213,17 +3213,17 @@ mod tests {
             vec![
                 (
                     "POST".to_owned(),
-                    "/services/data/v66.0/composite/sobjects".to_owned(),
+                    "/services/data/v68.0/composite/sobjects".to_owned(),
                     empty.clone()
                 ),
                 (
                     "PATCH".to_owned(),
-                    "/services/data/v66.0/composite/sobjects".to_owned(),
+                    "/services/data/v68.0/composite/sobjects".to_owned(),
                     empty.clone()
                 ),
                 (
                     "PATCH".to_owned(),
-                    "/services/data/v66.0/composite/sobjects/Account/MyExtId__c".to_owned(),
+                    "/services/data/v68.0/composite/sobjects/Account/MyExtId__c".to_owned(),
                     empty
                 ),
             ]

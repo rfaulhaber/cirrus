@@ -978,7 +978,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/sobjects"))
+            .and(path("/services/data/v68.0/sobjects"))
             .and(header("authorization", "Bearer tok"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "encoding": "UTF-8",
@@ -993,9 +993,9 @@ mod tests {
                     "retrieveable": true, "searchable": true, "triggerable": true,
                     "undeletable": true, "updateable": true,
                     "urls": {
-                        "sobject": "/services/data/v66.0/sobjects/Account",
-                        "describe": "/services/data/v66.0/sobjects/Account/describe",
-                        "rowTemplate": "/services/data/v66.0/sobjects/Account/{ID}"
+                        "sobject": "/services/data/v68.0/sobjects/Account",
+                        "describe": "/services/data/v68.0/sobjects/Account/describe",
+                        "rowTemplate": "/services/data/v68.0/sobjects/Account/{ID}"
                     }
                 }]
             })))
@@ -1015,7 +1015,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("GET"))
-            .and(path("/services/data/v66.0/sobjects/Account/describe"))
+            .and(path("/services/data/v68.0/sobjects/Account/describe"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "name": "Account",
                 "label": "Account",
@@ -1035,7 +1035,7 @@ mod tests {
 
         Mock::given(method("GET"))
             .and(path(
-                "/services/data/v66.0/sobjects/Account/001xx0000000001",
+                "/services/data/v68.0/sobjects/Account/001xx0000000001",
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "Id": "001xx0000000001",
@@ -1060,7 +1060,7 @@ mod tests {
 
         Mock::given(method("GET"))
             .and(path(
-                "/services/data/v66.0/sobjects/Account/001xx0000000001",
+                "/services/data/v68.0/sobjects/Account/001xx0000000001",
             ))
             .and(query_param("fields", "Name,Industry"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -1086,7 +1086,7 @@ mod tests {
 
         Mock::given(method("GET"))
             .and(path(
-                "/services/data/v66.0/sobjects/Account/001xx0000000001",
+                "/services/data/v68.0/sobjects/Account/001xx0000000001",
             ))
             .and(query_param("fields", "Name,Industry"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -1119,7 +1119,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/sobjects/Account"))
+            .and(path("/services/data/v68.0/sobjects/Account"))
             .and(body_json(json!({"Name": "Acme"})))
             .respond_with(ResponseTemplate::new(201).set_body_json(json!({
                 "id": "001xx0000000001",
@@ -1145,7 +1145,7 @@ mod tests {
 
         Mock::given(method("PATCH"))
             .and(path(
-                "/services/data/v66.0/sobjects/Account/001xx0000000001",
+                "/services/data/v68.0/sobjects/Account/001xx0000000001",
             ))
             .and(body_json(json!({"Industry": "Biotech"})))
             .respond_with(ResponseTemplate::new(204))
@@ -1169,7 +1169,7 @@ mod tests {
         // "Sforce-Mru: updateMru=true" (false: "Don't update MRU").
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/sobjects/Lead"))
+            .and(path("/services/data/v68.0/sobjects/Lead"))
             .and(header("Sforce-Auto-Assign", "FALSE"))
             .and(header("Sforce-Mru", "updateMru=false"))
             .and(header("content-type", "application/json"))
@@ -1207,7 +1207,7 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("PATCH"))
             .and(path(
-                "/services/data/v66.0/sobjects/Lead/00Q000000000001AAA",
+                "/services/data/v68.0/sobjects/Lead/00Q000000000001AAA",
             ))
             .and(header("Sforce-Duplicate-Rule-Header", "allowSave=true"))
             .and(body_json(json!({"Email": "chen@initech.example"})))
@@ -1233,7 +1233,7 @@ mod tests {
 
         Mock::given(method("DELETE"))
             .and(path(
-                "/services/data/v66.0/sobjects/Account/001xx0000000001",
+                "/services/data/v68.0/sobjects/Account/001xx0000000001",
             ))
             .respond_with(ResponseTemplate::new(204))
             .mount(&server)
@@ -1354,7 +1354,7 @@ mod tests {
 
         Mock::given(method("PATCH"))
             .and(path(
-                "/services/data/v66.0/sobjects/Account/External_Id__c/EXT-1",
+                "/services/data/v68.0/sobjects/Account/External_Id__c/EXT-1",
             ))
             .and(body_json(json!({"Name": "Acme"})))
             .respond_with(ResponseTemplate::new(201).set_body_json(json!({
@@ -1386,7 +1386,7 @@ mod tests {
 
         Mock::given(method("PATCH"))
             .and(path(
-                "/services/data/v66.0/sobjects/Contact/Email__c/a@b.example",
+                "/services/data/v68.0/sobjects/Contact/Email__c/a@b.example",
             ))
             .respond_with(ResponseTemplate::new(300).set_body_json(json!([
                 {"Id": "003xx000004TmiQAAS", "Email__c": "a@b.example"},
@@ -1424,10 +1424,10 @@ mod tests {
         // `[^/]+` anchor is what fails if the encoding regresses.
         Mock::given(method("PATCH"))
             .and(path(
-                "/services/data/v66.0/sobjects/Account/External_Id__c/a%2Fb=c%20d",
+                "/services/data/v68.0/sobjects/Account/External_Id__c/a%2Fb=c%20d",
             ))
             .and(path_regex(
-                r"^/services/data/v66\.0/sobjects/Account/External_Id__c/[^/]+$",
+                r"^/services/data/v68\.0/sobjects/Account/External_Id__c/[^/]+$",
             ))
             .and(body_json(json!({"Name": "Edge"})))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -1458,15 +1458,15 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path(
-                "/services/data/v66.0/sobjects/Product2/SKU__c/SKU%231",
+                "/services/data/v68.0/sobjects/Product2/SKU__c/SKU%231",
             ))
             .and(path_regex(
-                r"^/services/data/v66\.0/sobjects/Product2/SKU__c/[^/]+$",
+                r"^/services/data/v68\.0/sobjects/Product2/SKU__c/[^/]+$",
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "attributes": {
                     "type": "Product2",
-                    "url": "/services/data/v66.0/sobjects/Product2/01txx0000000001"
+                    "url": "/services/data/v68.0/sobjects/Product2/01txx0000000001"
                 },
                 "Id": "01txx0000000001",
                 "SKU__c": "SKU#1",
@@ -1506,10 +1506,10 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("DELETE"))
             .and(path(
-                "/services/data/v66.0/sobjects/Product2/SKU__c/SKU%231",
+                "/services/data/v68.0/sobjects/Product2/SKU__c/SKU%231",
             ))
             .and(path_regex(
-                r"^/services/data/v66\.0/sobjects/Product2/SKU__c/[^/]+$",
+                r"^/services/data/v68\.0/sobjects/Product2/SKU__c/[^/]+$",
             ))
             .respond_with(ResponseTemplate::new(204))
             .expect(1)
@@ -1569,7 +1569,7 @@ mod tests {
         // .../sobjects/Account/customExtIdField__c/11999?updateOnly=true.
         let server = MockServer::start().await;
         Mock::given(method("PATCH"))
-            .and(path("/services/data/v66.0/sobjects/Account/Ext__c/A%231"))
+            .and(path("/services/data/v68.0/sobjects/Account/Ext__c/A%231"))
             .and(query_param("updateOnly", "true"))
             .and(body_json(json!({"Name": "Acme"})))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -1602,7 +1602,7 @@ mod tests {
         // other parameter the plain PATCH page doesn't show.
         let server = MockServer::start().await;
         Mock::given(method("PATCH"))
-            .and(path("/services/data/v66.0/sobjects/Account/Ext__c/A-1"))
+            .and(path("/services/data/v68.0/sobjects/Account/Ext__c/A-1"))
             .respond_with(ResponseTemplate::new(201).set_body_json(json!({
                 "id": "001xx0000000001",
                 "success": true,
@@ -1633,7 +1633,7 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path(
-                "/services/data/v66.0/sobjects/Account/001xx0000000001",
+                "/services/data/v68.0/sobjects/Account/001xx0000000001",
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"Name": "Acme"})))
             .mount(&server)
@@ -1653,7 +1653,7 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(method("POST"))
-            .and(path("/services/data/v66.0/sobjects/Account"))
+            .and(path("/services/data/v68.0/sobjects/Account"))
             .respond_with(ResponseTemplate::new(400).set_body_json(json!([{
                 "message": "Required fields are missing: [Name]",
                 "errorCode": "REQUIRED_FIELD_MISSING",
@@ -1695,7 +1695,7 @@ mod tests {
             // formatted as RFC 7231 IMF-fixdate (e.g. "Wed, 21 Oct
             // 2015 07:28:00 GMT" — the comma + space is the giveaway).
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/sobjects"))
+                .and(path("/services/data/v68.0/sobjects"))
                 .and(header_regex(
                     "if-modified-since",
                     r"^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$",
@@ -1735,7 +1735,7 @@ mod tests {
             let server = MockServer::start().await;
 
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/sobjects"))
+                .and(path("/services/data/v68.0/sobjects"))
                 .and(header_regex("if-modified-since", r"GMT$"))
                 .respond_with(ResponseTemplate::new(304))
                 .mount(&server)
@@ -1761,7 +1761,7 @@ mod tests {
 
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/sobjects/Account/describe"))
+                .and(path("/services/data/v68.0/sobjects/Account/describe"))
                 .and(header_regex("if-modified-since", r"GMT$"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                     "name": "Account",
@@ -1786,7 +1786,7 @@ mod tests {
         async fn describe_per_object_if_modified_since_none_on_304() {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/sobjects/Account/describe"))
+                .and(path("/services/data/v68.0/sobjects/Account/describe"))
                 .respond_with(ResponseTemplate::new(304))
                 .mount(&server)
                 .await;
@@ -1807,7 +1807,7 @@ mod tests {
             // the standard error-array parsing.
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/sobjects"))
+                .and(path("/services/data/v68.0/sobjects"))
                 .respond_with(ResponseTemplate::new(403).set_body_json(json!([{
                     "errorCode": "INSUFFICIENT_ACCESS",
                     "message": "no permission"
@@ -1837,9 +1837,9 @@ mod tests {
             let token = "00D5f000000ABCD!AQcAQK_session_id";
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/sobjects"))
+                .and(path("/services/data/v68.0/sobjects"))
                 .respond_with(ResponseTemplate::new(200).set_body_string(format!(
-                    "<html>GET /services/data/v66.0/sobjects\nAuthorization: Bearer {token}</html>"
+                    "<html>GET /services/data/v68.0/sobjects\nAuthorization: Bearer {token}</html>"
                 )))
                 .mount(&server)
                 .await;
@@ -1866,7 +1866,7 @@ mod tests {
         async fn conditional_per_object_describe_keeps_an_off_contract_2xx_body_excerpt() {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/services/data/v66.0/sobjects/Account/describe"))
+                .and(path("/services/data/v68.0/sobjects/Account/describe"))
                 .respond_with(ResponseTemplate::new(200).set_body_string("not json at all"))
                 .mount(&server)
                 .await;
@@ -1980,7 +1980,7 @@ mod tests {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
                 .and(path(
-                    "/services/data/v66.0/sobjects/Account/001D000000INjVe",
+                    "/services/data/v68.0/sobjects/Account/001D000000INjVe",
                 ))
                 .and(header_regex("if-modified-since", FIXED_HTTP_DATE))
                 .and(header("authorization", "Bearer tok"))
@@ -2015,7 +2015,7 @@ mod tests {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
                 .and(path(
-                    "/services/data/v66.0/sobjects/Account/001D000000INjVe",
+                    "/services/data/v68.0/sobjects/Account/001D000000INjVe",
                 ))
                 .and(header_regex("if-modified-since", FIXED_HTTP_DATE))
                 .respond_with(ResponseTemplate::new(304))
@@ -2043,7 +2043,7 @@ mod tests {
             let server = MockServer::start().await;
             Mock::given(method("PATCH"))
                 .and(path(
-                    "/services/data/v66.0/sobjects/Account/001D000000INjVe",
+                    "/services/data/v68.0/sobjects/Account/001D000000INjVe",
                 ))
                 .and(header_regex("if-unmodified-since", FIXED_HTTP_DATE))
                 .and(body_json(json!({"Industry": "Biotech"})))
@@ -2077,7 +2077,7 @@ mod tests {
             let server = MockServer::start().await;
             Mock::given(method("PATCH"))
                 .and(path(
-                    "/services/data/v66.0/sobjects/Account/001D000000INjVe",
+                    "/services/data/v68.0/sobjects/Account/001D000000INjVe",
                 ))
                 .respond_with(ResponseTemplate::new(412))
                 .expect(1)
@@ -2151,7 +2151,7 @@ mod tests {
             let server = MockServer::start().await;
 
             Mock::given(method("POST"))
-                .and(path("/services/data/v66.0/sobjects/ContentVersion"))
+                .and(path("/services/data/v68.0/sobjects/ContentVersion"))
                 .and(header("authorization", "Bearer tok"))
                 .and(header_regex(
                     "content-type",
@@ -2200,7 +2200,7 @@ mod tests {
             let server = MockServer::start().await;
 
             Mock::given(method("POST"))
-                .and(path("/services/data/v66.0/sobjects/Document"))
+                .and(path("/services/data/v68.0/sobjects/Document"))
                 .and(body_string_contains("application/octet-stream"))
                 .respond_with(ResponseTemplate::new(201).set_body_json(json!({
                     "id": "015D000000000",
@@ -2233,7 +2233,7 @@ mod tests {
             let server = MockServer::start().await;
 
             Mock::given(method("POST"))
-                .and(path("/services/data/v66.0/sobjects/Document"))
+                .and(path("/services/data/v68.0/sobjects/Document"))
                 .respond_with(ResponseTemplate::new(400).set_body_json(json!({
                     "fields": ["FolderId"],
                     "message": "Folder ID: id value of incorrect type",
@@ -2277,7 +2277,7 @@ mod tests {
             let server = MockServer::start().await;
 
             Mock::given(method("POST"))
-                .and(path("/services/data/v66.0/sobjects/Document"))
+                .and(path("/services/data/v68.0/sobjects/Document"))
                 .respond_with(ResponseTemplate::new(400).set_body_json(json!([{
                     "fields": ["FolderId"],
                     "message": "Folder ID: id value of incorrect type",
@@ -2342,7 +2342,7 @@ mod tests {
             // spec's content type and filename (the page requires a
             // `filename` attribute on the binary part).
             Mock::given(method("PATCH"))
-                .and(path("/services/data/v66.0/sobjects/Document/015D000000000"))
+                .and(path("/services/data/v68.0/sobjects/Document/015D000000000"))
                 .and(header_regex(
                     "content-type",
                     r"^multipart/form-data; boundary=",
@@ -2393,7 +2393,7 @@ mod tests {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
                 .and(path(
-                    "/services/data/v66.0/sobjects/ContentVersion/068D00000000pgOIAQ/VersionData",
+                    "/services/data/v68.0/sobjects/ContentVersion/068D00000000pgOIAQ/VersionData",
                 ))
                 .and(header("accept", "*/*"))
                 .and(header("authorization", "Bearer tok"))
@@ -2425,7 +2425,7 @@ mod tests {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
                 .and(path(
-                    "/services/data/v66.0/sobjects/ContentVersion/068D00000000pgOIAQ/VersionData",
+                    "/services/data/v68.0/sobjects/ContentVersion/068D00000000pgOIAQ/VersionData",
                 ))
                 .respond_with(ResponseTemplate::new(404).set_body_json(json!([{
                     "message": "The requested resource does not exist",
@@ -2462,10 +2462,10 @@ mod tests {
             // two segments.
             Mock::given(method("GET"))
                 .and(path(
-                    "/services/data/v66.0/sobjects/ContentVersion/068D00000000pgOIAQ/Version%2FData",
+                    "/services/data/v68.0/sobjects/ContentVersion/068D00000000pgOIAQ/Version%2FData",
                 ))
                 .and(path_regex(
-                    r"^/services/data/v66\.0/sobjects/ContentVersion/068D00000000pgOIAQ/[^/]+$",
+                    r"^/services/data/v68\.0/sobjects/ContentVersion/068D00000000pgOIAQ/[^/]+$",
                 ))
                 .respond_with(ResponseTemplate::new(200).set_body_bytes(&b"ok"[..]))
                 .expect(1)
