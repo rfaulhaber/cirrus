@@ -87,6 +87,7 @@ use std::sync::Arc;
 
 mod assertion;
 pub mod client_credentials;
+pub mod dpop;
 mod error;
 pub mod jwt;
 mod mint;
@@ -121,6 +122,7 @@ pub use async_trait::async_trait;
 pub use camino;
 
 pub use client_credentials::{ClientCredentialsAuth, ClientCredentialsAuthBuilder};
+pub use dpop::DpopKey;
 pub use error::{AuthError, AuthResult};
 pub use jwt::{JwtAuth, JwtAuthBuilder};
 pub use refresh::{RefreshTokenAuth, RefreshTokenAuthBuilder};
