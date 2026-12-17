@@ -248,7 +248,7 @@ name = "cirrus-auth"
 version = "0.5.0"
 dependencies = [
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "camino",
  "dotenvy",
@@ -275,7 +275,7 @@ name = "cirrus-metadata"
 version = "0.5.0"
 dependencies = [
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "cirrus-auth",
  "dotenvy",
