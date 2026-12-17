@@ -5,7 +5,7 @@ members = ["crates/cirrus", "crates/cirrus-auth", "crates/cirrus-metadata"]
 [workspace.package]
 edition = "2024"
 # Floor imposed by the dependency graph, not by this workspace's own
-# code: `jsonwebtoken` 11 and the `time` crate it pulls in through
+# code: `jsonwebtoken` and the `time` crate it pulls in through
 # `simple_asn1` both declare 1.88, and every member depends on
 # `cirrus-auth`. Raise it only alongside RUSTUP_TOOLCHAIN in the msrv
 # job of .github/workflows/ci.yml, which duplicates this value.
@@ -64,7 +64,7 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 camino = "1.2"
 fs-err = "3.3"
 getrandom = "0.4"
-base64 = "0.22"
+base64 = "0.23"
 sha2 = "0.11"
 
 # Auth
