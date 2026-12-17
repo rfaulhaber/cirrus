@@ -183,7 +183,9 @@ impl DpopKey {
     }
 
     /// Records the `DPoP-Nonce` header of a response, replacing the nonce
-    /// held now. A response without the header leaves it unchanged.
+    /// held. Returns whether it stored one: a header whose value is
+    /// non-empty text. A response without the header, or with an empty or
+    /// non-text value, leaves the nonce unchanged and returns `false`.
     ///
     /// Call this on every response from a Salesforce token endpoint, the
     /// only place a nonce is issued: a resource server never sends one.
@@ -198,12 +200,16 @@ impl DpopKey {
     // My Domain issued the same one for a key, REST and SOAP accepted it
     // (`rest.dpop.token-endpoint-nonce`, `soap.envelope-proof.with-nonce`),
     // and no resource response carried a `DPoP-Nonce`.
-    pub fn observe_nonce_from(&self, headers: &HeaderMap) {
-        if let Some(nonce) = headers
+    pub fn observe_nonce_from(&self, headers: &HeaderMap) -> bool {
+        match headers
             .get(DPOP_NONCE_HEADER)
             .and_then(|value| value.to_str().ok())
         {
-            *self.slot() = Some(nonce.to_owned());
+            Some(nonce) if !nonce.is_empty() => {
+                *self.slot() = Some(nonce.to_owned());
+                true
+            }
+            _ => false,
         }
     }
 
@@ -626,6 +632,34 @@ mod tests {
         clone.clear_nonce();
         assert_eq!(key.nonce(), None);
         assert_eq!(decode(&token_proof(&key)).1.get("nonce"), None);
+    }
+
+    #[test]
+    fn observing_a_nonce_reports_whether_one_was_stored() {
+        let key = DpopKey::from_pem_bytes(EC_PEM).unwrap();
+        let mut headers = HeaderMap::new();
+        assert!(!key.observe_nonce_from(&headers));
+        assert_eq!(key.nonce(), None);
+
+        headers.insert(DPOP_NONCE_HEADER, HeaderValue::from_static("n1"));
+        assert!(key.observe_nonce_from(&headers));
+        assert_eq!(key.nonce().as_deref(), Some("n1"));
+    }
+
+    #[test]
+    fn an_empty_or_non_text_nonce_is_ignored() {
+        let key = DpopKey::from_pem_bytes(EC_PEM).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(DPOP_NONCE_HEADER, HeaderValue::from_static("n1"));
+        assert!(key.observe_nonce_from(&headers));
+
+        headers.insert(DPOP_NONCE_HEADER, HeaderValue::from_static(""));
+        assert!(!key.observe_nonce_from(&headers));
+        assert_eq!(key.nonce().as_deref(), Some("n1"));
+
+        headers.insert(DPOP_NONCE_HEADER, HeaderValue::from_bytes(&[0xff]).unwrap());
+        assert!(!key.observe_nonce_from(&headers));
+        assert_eq!(key.nonce().as_deref(), Some("n1"));
     }
 
     #[test]

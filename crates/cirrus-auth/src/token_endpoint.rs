@@ -9,7 +9,7 @@
 //! [`crate::jwt`], [`crate::refresh`], etc. constructs the form body;
 //! [`exchange`] handles the rest.
 
-use crate::dpop::{DPOP_HEADER, DPOP_NONCE_HEADER, DpopKey};
+use crate::dpop::{DPOP_HEADER, DpopKey};
 use crate::error::{AuthError, AuthResult};
 use crate::transport::{CollectBodyError, collect_body};
 use base64::Engine;
@@ -132,11 +132,9 @@ pub(super) struct TokenResponse {
     #[serde(default)]
     pub(super) sfdc_site_id: Option<String>,
     /// `"Bearer"`, or `"DPoP"` for a token bound to the key that signed
-    /// the request's proof. [`exchange`] checks it when the request carried
-    /// a proof and accepts only `DPoP`; a request without one takes
-    /// whatever is returned. Parsed defensively so an absent or unfamiliar
-    /// value never breaks the deserializer; not propagated onto session
-    /// structs.
+    /// the request's proof. [`require_dpop_token_type`] checks it when the
+    /// request carried a proof. Parsed defensively so an absent or
+    /// unfamiliar value never breaks the deserializer.
     #[serde(default)]
     pub(super) token_type: Option<String>,
 }
@@ -521,6 +519,29 @@ pub(crate) const TOKEN_RESPONSE_BODY_CAP: usize = 64 * 1024;
 /// The `token_type` of a DPoP-bound access token.
 const DPOP_TOKEN_TYPE: &str = "DPoP";
 
+/// Refuses a response whose token is not DPoP-bound when the request that
+/// earned it carried a proof from `dpop`: its `token_type` must be `DPoP`,
+/// ignoring ASCII case. Without a key any `token_type` is accepted.
+///
+/// [`exchange`] does not run this. A 2xx means the endpoint has already
+/// acted on the grant, so a caller runs the check only after it has
+/// adopted whatever that response made authoritative, such as a rotated
+/// refresh token, which an early return would throw away along with the
+/// only valid copy.
+#[allow(dead_code)]
+pub(crate) fn require_dpop_token_type(
+    response: &TokenResponse,
+    dpop: Option<&DpopKey>,
+) -> AuthResult<()> {
+    if dpop.is_none() {
+        return Ok(());
+    }
+    match response.token_type.as_deref() {
+        Some(token_type) if token_type.eq_ignore_ascii_case(DPOP_TOKEN_TYPE) => Ok(()),
+        returned => Err(AuthError::token_type_mismatch(DPOP_TOKEN_TYPE, returned)),
+    }
+}
+
 /// Whether a token-endpoint error is the DPoP nonce challenge (RFC 9449
 /// §8): a 400 whose OAuth `error` is `use_dpop_nonce`.
 pub(crate) fn is_use_dpop_nonce(status: u16, error: &str) -> bool {
@@ -584,11 +605,10 @@ fn status_is_retryable(status: u16) -> bool {
 /// both `replay` and [`TOKEN_REQUEST_BACKOFF`]: the challenge consumes
 /// nothing, so the retry is neither a replay nor a transport retry, and
 /// the transport budget is as large after it as before. A second
-/// challenge, or one without a nonce, surfaces as [`AuthError::OAuth`]. A
-/// 2xx whose `token_type` is not `DPoP` (ASCII case aside) is refused as
-/// [`AuthError::TokenTypeMismatch`], so a flow never hands back a bearer
-/// token it was configured to bind. Without a key no proof is sent and any
-/// `token_type` is accepted.
+/// challenge, or one without a nonce, surfaces as [`AuthError::OAuth`].
+/// Every 2xx is returned as it came, `token_type` included: the caller
+/// adopts what the response made authoritative and then runs
+/// [`require_dpop_token_type`]. Without a key no proof is sent.
 pub(super) async fn exchange(
     http: &reqwest::Client,
     login_url: &str,
@@ -638,10 +658,7 @@ pub(super) async fn exchange(
             (Err(e), _) => return Err(e.into()),
         };
         let nonce_issued = match dpop {
-            Some(key) => {
-                key.observe_nonce_from(response.headers());
-                response.headers().contains_key(DPOP_NONCE_HEADER)
-            }
+            Some(key) => key.observe_nonce_from(response.headers()),
             None => false,
         };
         let status = response.status().as_u16();
@@ -748,20 +765,7 @@ pub(super) async fn exchange(
         return Err(AuthError::UnexpectedResponse { status });
     }
 
-    let token =
-        serde_json::from_slice::<TokenResponse>(&bytes).map_err(AuthError::Serialization)?;
-    if dpop.is_some()
-        && !token
-            .token_type
-            .as_deref()
-            .is_some_and(|token_type| token_type.eq_ignore_ascii_case(DPOP_TOKEN_TYPE))
-    {
-        return Err(AuthError::TokenTypeMismatch {
-            expected: DPOP_TOKEN_TYPE,
-            returned: token.token_type,
-        });
-    }
-    Ok(token)
+    serde_json::from_slice::<TokenResponse>(&bytes).map_err(AuthError::Serialization)
 }
 
 /// Validates that a token response's `instance_url` matches the value the
@@ -1470,6 +1474,7 @@ mod tests {
     // without the nonce is answered `400 use_dpop_nonce` with the nonce in
     // a `DPoP-Nonce` header, and an issued token is `token_type: "DPoP"`.
 
+    use crate::dpop::DPOP_NONCE_HEADER;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Throwaway test-only key. No security value.
@@ -1700,6 +1705,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(key.nonce().as_deref(), Some("n2"));
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -1780,12 +1786,42 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dpop_exchange_refuses_a_bearer_token_type() {
+    async fn exchange_returns_a_bearer_2xx_even_with_a_key() {
+        // The grant is spent once the endpoint answers 2xx, so `exchange`
+        // hands the response back whatever its type and leaves the check
+        // to `require_dpop_token_type`, which the caller runs after
+        // adopting what the response made authoritative.
         let server = wiremock::MockServer::start().await;
         mount_sequence(&server, vec![token_answer(Some("Bearer"))]).await;
         let key = dpop_key();
-        let err = dpop_exchange(&server, GrantReplay::Safe, &key)
+        let token = dpop_exchange(&server, GrantReplay::Safe, &key)
             .await
+            .unwrap();
+        assert_eq!(token.access_token, "00DXX!ACCESS");
+        assert_eq!(token.token_type.as_deref(), Some("Bearer"));
+        let err = require_dpop_token_type(&token, Some(&key)).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                AuthError::TokenTypeMismatch {
+                    expected: "DPoP",
+                    returned: Some(ref returned),
+                } if returned == "Bearer"
+            ),
+            "{err:?}"
+        );
+    }
+
+    fn response_with_token_type(token_type: Option<&str>) -> TokenResponse {
+        let mut token = response("https://my-org.my.salesforce.com", None);
+        token.token_type = token_type.map(str::to_owned);
+        token
+    }
+
+    #[test]
+    fn require_dpop_token_type_refuses_anything_but_dpop() {
+        let key = dpop_key();
+        let err = require_dpop_token_type(&response_with_token_type(Some("Bearer")), Some(&key))
             .unwrap_err();
         assert!(
             matches!(
@@ -1797,12 +1833,7 @@ mod tests {
             ),
             "{err:?}"
         );
-
-        let server = wiremock::MockServer::start().await;
-        mount_sequence(&server, vec![token_answer(None)]).await;
-        let err = dpop_exchange(&server, GrantReplay::Safe, &key)
-            .await
-            .unwrap_err();
+        let err = require_dpop_token_type(&response_with_token_type(None), Some(&key)).unwrap_err();
         assert!(
             matches!(
                 err,
@@ -1815,14 +1846,29 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn dpop_exchange_accepts_the_token_type_in_any_case() {
-        let server = wiremock::MockServer::start().await;
-        mount_sequence(&server, vec![token_answer(Some("dpop"))]).await;
+    #[test]
+    fn require_dpop_token_type_accepts_dpop_in_any_case() {
         let key = dpop_key();
-        dpop_exchange(&server, GrantReplay::Safe, &key)
-            .await
-            .unwrap();
+        for token_type in ["DPoP", "dpop", "DPOP"] {
+            require_dpop_token_type(&response_with_token_type(Some(token_type)), Some(&key))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn require_dpop_token_type_accepts_any_token_without_a_key() {
+        for token_type in [Some("Bearer"), Some("DPoP"), None] {
+            require_dpop_token_type(&response_with_token_type(token_type), None).unwrap();
+        }
+    }
+
+    #[test]
+    fn require_dpop_token_type_does_not_echo_an_oversized_value() {
+        let key = dpop_key();
+        let token_type = "x".repeat(5_000);
+        let err = require_dpop_token_type(&response_with_token_type(Some(&token_type)), Some(&key))
+            .unwrap_err();
+        assert!(err.to_string().len() < 200, "{err}");
     }
 
     #[tokio::test]

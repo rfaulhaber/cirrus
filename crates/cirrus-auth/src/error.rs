@@ -126,12 +126,12 @@ pub enum AuthError {
     /// `token_type` other than `DPoP`, or with none. The token is not
     /// bound to the key, so proofs would not authenticate it, and the
     /// flow fails rather than fall back to sending it as a bearer token.
-    #[error("token endpoint issued a {returned:?} token where a DPoP-bound token was required")]
+    #[error("token endpoint issued {} where a DPoP-bound token was required", issued_token(.returned))]
     TokenTypeMismatch {
         /// The `token_type` the flow requires: `DPoP`.
         expected: &'static str,
-        /// The `token_type` the endpoint returned, or `None` when the
-        /// response carried none.
+        /// The `token_type` the endpoint returned, cut to 64 characters,
+        /// or `None` when the response carried none.
         returned: Option<String>,
     },
 
@@ -212,6 +212,25 @@ pub enum AuthError {
 }
 
 impl AuthError {
+    /// The [`TokenTypeMismatch`](Self::TokenTypeMismatch) for a token
+    /// response that carried `returned` as its `token_type`. The value is
+    /// server text that `Display` prints, so it is cut to
+    /// [`TOKEN_TYPE_CAP`] characters, an ellipsis included, before it is
+    /// stored.
+    pub(crate) fn token_type_mismatch(expected: &'static str, returned: Option<&str>) -> Self {
+        Self::TokenTypeMismatch {
+            expected,
+            returned: returned.map(|token_type| {
+                if token_type.chars().count() <= TOKEN_TYPE_CAP {
+                    return token_type.to_owned();
+                }
+                let mut capped: String = token_type.chars().take(TOKEN_TYPE_CAP - 3).collect();
+                capped.push_str("...");
+                capped
+            }),
+        }
+    }
+
     /// Whether a later attempt could clear this failure: a transport
     /// error other than a request that could not be built, or a 429 or
     /// 5xx from the token endpoint, whether its body was read or was
@@ -280,6 +299,20 @@ impl AuthError {
             Self::Serialization(e) => Self::Other(format!("serialization error: {e}")),
             Self::Url(e) => Self::Url(*e),
         }
+    }
+}
+
+/// Longest `token_type` kept on an [`AuthError::TokenTypeMismatch`], in
+/// characters. A real one is a word; a longer value is not a token type,
+/// and the error is printed by loggers.
+const TOKEN_TYPE_CAP: usize = 64;
+
+/// `a "Bearer" token`, or `a token without a token_type` when the
+/// endpoint sent none, for the mismatch variant's `Display`.
+fn issued_token(token_type: &Option<String>) -> String {
+    match token_type {
+        Some(token_type) => format!("a \"{token_type}\" token"),
+        None => "a token without a token_type".to_owned(),
     }
 }
 
@@ -383,26 +416,47 @@ mod tests {
 
     #[test]
     fn token_type_mismatch_names_what_the_endpoint_issued() {
-        let err = AuthError::TokenTypeMismatch {
-            expected: "DPoP",
-            returned: Some("Bearer".to_string()),
-        };
+        let bearer = AuthError::token_type_mismatch("DPoP", Some("Bearer"));
         assert_eq!(
-            err.to_string(),
-            "token endpoint issued a Some(\"Bearer\") token where a DPoP-bound token was required"
+            bearer.to_string(),
+            "token endpoint issued a \"Bearer\" token where a DPoP-bound token was required"
         );
-        assert!(!err.is_transient());
+        let missing = AuthError::token_type_mismatch("DPoP", None);
+        assert_eq!(
+            missing.to_string(),
+            "token endpoint issued a token without a token_type where a DPoP-bound token was required"
+        );
+        assert!(!bearer.is_transient());
+        assert!(!missing.is_transient());
+    }
+
+    #[test]
+    fn token_type_mismatch_caps_server_text_at_64_characters() {
+        let at_the_cap = "é".repeat(64);
         assert!(matches!(
-            err.clone_for_waiter(),
+            AuthError::token_type_mismatch("DPoP", Some(&at_the_cap)),
+            AuthError::TokenTypeMismatch { returned: Some(ref returned), .. } if *returned == at_the_cap
+        ));
+        let AuthError::TokenTypeMismatch {
+            returned: Some(capped),
+            ..
+        } = AuthError::token_type_mismatch("DPoP", Some(&"é".repeat(65)))
+        else {
+            panic!("expected a mismatch carrying the type");
+        };
+        assert_eq!(capped.chars().count(), 64);
+        assert_eq!(capped, format!("{}...", "é".repeat(61)));
+    }
+
+    #[test]
+    fn token_type_mismatch_survives_the_waiter_clone() {
+        assert!(matches!(
+            AuthError::token_type_mismatch("DPoP", Some("Bearer")).clone_for_waiter(),
             AuthError::TokenTypeMismatch { expected: "DPoP", returned: Some(ref returned) }
                 if returned == "Bearer"
         ));
         assert!(matches!(
-            AuthError::TokenTypeMismatch {
-                expected: "DPoP",
-                returned: None,
-            }
-            .clone_for_waiter(),
+            AuthError::token_type_mismatch("DPoP", None).clone_for_waiter(),
             AuthError::TokenTypeMismatch {
                 expected: "DPoP",
                 returned: None,
