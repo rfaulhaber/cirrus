@@ -39,6 +39,10 @@
 //! - `jwt` — full JWT bearer flow exercise: mint a token, verify it
 //!   maps to the configured user via `/services/oauth2/userinfo`, and
 //!   verify the cache returns the same token across consecutive calls.
+//! - `dpop` — the JWT bearer flow against a separate app with "Require
+//!   DPoP" turned on: mint a token bound to a P-256 key, then revoke it
+//!   with a proof. Skips unless the three `CIRRUS_INTEGRATION_DPOP_*`
+//!   variables are set; run it alone with `-E 'test(dpop)'`.
 //!
 //! Refresh, Client Credentials, and Token Exchange flows are **not**
 //! covered here — each requires bespoke connected-app setup that the
@@ -53,3 +57,6 @@ mod smoke;
 
 #[path = "integration/jwt.rs"]
 mod jwt;
+
+#[path = "integration/dpop.rs"]
+mod dpop;

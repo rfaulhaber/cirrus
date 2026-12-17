@@ -47,6 +47,20 @@
 //! bounded body reader, [`transport::collect_body`], that every client
 //! reads responses through.
 //!
+//! ## DPoP
+//!
+//! An app with "Require DPoP" (RFC 9449) binds every access and refresh
+//! token to a key the client holds and refuses a token presented without
+//! a fresh proof signed by it. Load the key as a [`DpopKey`] and give it
+//! to a flow builder's `dpop` setter, which each of the five flows has:
+//! the flow then signs its token requests, answers the server's nonce
+//! challenge and fails with [`AuthError::TokenTypeMismatch`] on a token
+//! that comes back unbound. The session reports the key through
+//! [`AuthSession::dpop`] so a client can sign its own requests, and
+//! [`revoke_bound_token`] signs out a bound token. The [`dpop`] module
+//! covers the key formats and why every process serving one app and user
+//! must load the same key.
+//!
 //! ## Cargo features
 //!
 //! The TLS backend is chosen by feature, under reqwest's names: `rustls`
