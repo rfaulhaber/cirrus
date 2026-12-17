@@ -36,6 +36,12 @@
 //!   [`WebServerFlow::refresh_auth`] turns into a [`RefreshTokenAuth`].
 //! - [`token_exchange`] — OAuth 2.0 Token Exchange (RFC 8693).
 //!
+//! The consumer key, consumer secret and certificate these flows take
+//! come from an external client app or from a connected app, and these
+//! docs say "connected app" for either. Salesforce restricts creating
+//! connected apps as of Spring '26 and ends support for them in
+//! Summer '27, so a new integration starts from an external client app.
+//!
 //! [`transport`] holds the https-or-loopback rule that every Cirrus
 //! client applies before sending a bearer token anywhere, and the
 //! bounded body reader, [`transport::collect_body`], that every client
