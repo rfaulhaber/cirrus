@@ -131,11 +131,12 @@ use crate::assertion::{
     CLIENT_ASSERTION_TYPE_JWT_BEARER, check_client_authentication, client_assertion,
     private_key_from_pem, private_key_from_pem_file,
 };
+use crate::dpop::DpopKey;
 use crate::error::{AuthError, AuthResult};
 use crate::mint::{CachedToken, MintState};
 use crate::token_endpoint::{
     ClientAuth, GrantReplay, HttpClientConfig, check_instance_url, exchange, normalize_url,
-    require_secure_login_url, revoke_token,
+    require_dpop_token_type, require_secure_login_url, revoke_at, revoke_token,
 };
 use async_trait::async_trait;
 use camino::Utf8PathBuf;
@@ -218,6 +219,7 @@ struct MintConfig {
     login_url: String,
     instance_url: String,
     token_ttl: Duration,
+    dpop: Option<DpopKey>,
     http: reqwest::Client,
     rotation_handler: Option<Arc<dyn RotationHandler>>,
 }
@@ -244,6 +246,7 @@ impl std::fmt::Debug for RefreshTokenAuth {
                 &self.config.client_assertion_key.is_some(),
             )
             .field("rotation_handler", &self.config.rotation_handler.is_some())
+            .field("dpop", &self.config.dpop)
             .finish_non_exhaustive()
     }
 }
@@ -332,15 +335,16 @@ impl MintConfig {
             &body,
             client_auth,
             GrantReplay::Never,
-            None,
+            self.dpop.as_ref(),
         )
         .await?;
 
         // Adopt a rotated refresh token before any post-exchange failure
-        // path (e.g. the instance_url check below). Once `exchange` returns
-        // 2xx under Refresh Token Rotation, `current_refresh` is already
-        // dead at Salesforce and the replacement is the only usable
-        // credential — it must be persisted even if this call later aborts.
+        // path (the token type and instance_url checks below). Once
+        // `exchange` returns 2xx under Refresh Token Rotation,
+        // `current_refresh` is already dead at Salesforce and the
+        // replacement is the only usable credential — it must be persisted
+        // even if this call later aborts.
         if let Some(rotated) = token.refresh_token.as_deref()
             && rotated != current_refresh
         {
@@ -355,6 +359,7 @@ impl MintConfig {
             }
         }
 
+        require_dpop_token_type(&token, self.dpop.as_ref())?;
         check_instance_url(&self.instance_url, &token)?;
 
         Ok(CachedToken::from_response(token, self.token_ttl))
@@ -394,14 +399,32 @@ impl RefreshTokenAuth {
     /// slip in between. On an error nothing is cleared locally and the
     /// call can be repeated; see [`revoke_token`] for
     /// the wire contract.
+    ///
+    /// A session given a [`dpop`](RefreshTokenAuthBuilder::dpop) key
+    /// revokes at the instance URL instead of the login URL, with a proof
+    /// signed by the key, as [`revoke_bound_token`](crate::revoke_bound_token)
+    /// does.
     pub async fn revoke(&self) -> AuthResult<()> {
         let mut guard = self.state.write().await;
-        revoke_token(
-            &self.config.http,
-            &self.config.login_url,
-            &guard.refresh_token,
-        )
-        .await?;
+        match &self.config.dpop {
+            Some(key) => {
+                revoke_at(
+                    &self.config.http,
+                    &self.config.instance_url,
+                    &guard.refresh_token,
+                    Some(key),
+                )
+                .await?;
+            }
+            None => {
+                revoke_token(
+                    &self.config.http,
+                    &self.config.login_url,
+                    &guard.refresh_token,
+                )
+                .await?;
+            }
+        }
         guard.mint = MintState::default();
         Ok(())
     }
@@ -484,6 +507,10 @@ impl AuthSession for RefreshTokenAuth {
             .mint
             .invalidate_if_matches("refresh-token", stale_token);
     }
+
+    fn dpop(&self) -> Option<&DpopKey> {
+        self.config.dpop.as_ref()
+    }
 }
 
 /// Builder for [`RefreshTokenAuth`].
@@ -497,6 +524,7 @@ pub struct RefreshTokenAuthBuilder {
     login_url: Option<String>,
     instance_url: Option<String>,
     token_ttl: Option<Duration>,
+    dpop: Option<DpopKey>,
     http: HttpClientConfig,
     rotation_handler: Option<Arc<dyn RotationHandler>>,
 }
@@ -513,6 +541,7 @@ impl std::fmt::Debug for RefreshTokenAuthBuilder {
             .field("instance_url", &self.instance_url)
             .field("token_ttl", &self.token_ttl)
             .field("rotation_handler", &self.rotation_handler.is_some())
+            .field("dpop", &self.dpop)
             .finish_non_exhaustive()
     }
 }
@@ -645,6 +674,26 @@ impl RefreshTokenAuthBuilder {
         self
     }
 
+    /// Binds the access tokens this flow mints to `key` (DPoP, RFC 9449),
+    /// as a "Require DPoP" app demands.
+    ///
+    /// Every refresh grant then carries a proof signed by the key, and a
+    /// token the endpoint issues without `token_type: DPoP` fails the mint
+    /// with [`AuthError::TokenTypeMismatch`], after the session has adopted
+    /// any rotated refresh token that response carried. The session reports
+    /// the key through [`AuthSession::dpop`] so clients can sign their
+    /// requests with it, and [`revoke`](RefreshTokenAuth::revoke) signs its
+    /// request with it too.
+    ///
+    /// Giving a key to a session whose refresh token is a bearer token
+    /// upgrades it to DPoP on its next refresh grant (the Mobile SDK's
+    /// `upgradeToDPoP` is that grant). From then on the refresh token is
+    /// bound, and every grant that presents it needs this key.
+    pub fn dpop(mut self, key: DpopKey) -> Self {
+        self.dpop = Some(key);
+        self
+    }
+
     /// Supplies a pre-configured `reqwest::Client`. Useful for sharing a
     /// connection pool.
     ///
@@ -731,6 +780,7 @@ impl RefreshTokenAuthBuilder {
                 login_url,
                 instance_url,
                 token_ttl,
+                dpop: self.dpop,
                 http,
                 rotation_handler: self.rotation_handler,
             }),
@@ -746,7 +796,11 @@ impl RefreshTokenAuthBuilder {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
-    use crate::test_support::decode_jwt_segment;
+    use crate::dpop::DPOP_HEADER;
+    use crate::test_support::{
+        TEST_EC_PEM, TEST_EC_THUMBPRINT, assert_no_key_material, decode_jwt_segment, dpop_key,
+        mount_challenge_then_dpop_token, nonce_challenge, proof_claims, token_answer,
+    };
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
     use std::sync::Arc;
@@ -1464,18 +1518,31 @@ mod tests {
     /// replacement is adopted.
     const INITIAL_REFRESH_TOKEN: &str = "5Aep861KIwKdekr...refresh";
 
-    /// A 200 token response for `my-org`, optionally carrying a rotated
-    /// `refresh_token` (present iff the org has RTR enabled).
-    fn token_response(access_token: &str, rotated_refresh: Option<&str>) -> ResponseTemplate {
+    /// A 200 token response for `my-org` of the given `token_type`,
+    /// optionally carrying a rotated `refresh_token` (present iff the org
+    /// has RTR enabled).
+    fn typed_token_response(
+        access_token: &str,
+        token_type: &str,
+        rotated_refresh: Option<&str>,
+    ) -> ResponseTemplate {
         let mut body = serde_json::json!({
             "access_token": access_token,
             "instance_url": "https://my-org.my.salesforce.com",
-            "token_type": "Bearer",
+            "token_type": token_type,
         });
         if let Some(rotated) = rotated_refresh {
             body["refresh_token"] = serde_json::Value::String(rotated.to_string());
         }
         ResponseTemplate::new(200).set_body_json(body)
+    }
+
+    fn token_response(access_token: &str, rotated_refresh: Option<&str>) -> ResponseTemplate {
+        typed_token_response(access_token, "Bearer", rotated_refresh)
+    }
+
+    fn dpop_token_response(access_token: &str, rotated_refresh: Option<&str>) -> ResponseTemplate {
+        typed_token_response(access_token, "DPoP", rotated_refresh)
     }
 
     /// Returns a canned sequence of responses (clamping to the last for any
@@ -2035,5 +2102,267 @@ mod tests {
             matches!(err, AuthError::Http(ref e) if e.is_timeout()),
             "{err:?}"
         );
+    }
+
+    // The DPoP tests stub the answers a "Require DPoP" app with refresh
+    // token rotation gave the live probe
+    // (`results-required-2026-12-17T22-32-15-051Z.json`): a refresh grant
+    // whose proof carries no nonce is answered `400 use_dpop_nonce`, and the
+    // retry with the same refresh token and the nonce succeeds with a
+    // DPoP-bound access token and a rotated refresh token. A revoke at the
+    // My Domain goes through the same challenge (`revoke.my-domain.*`).
+
+    #[tokio::test]
+    async fn refresh_with_dpop_mints_a_bound_token() {
+        let server = MockServer::start().await;
+        mount_challenge_then_dpop_token(&server).await;
+        let auth = builder_with_required_fields()
+            .login_url(server.uri())
+            .dpop(dpop_key())
+            .build()
+            .unwrap();
+
+        assert_eq!(&*auth.access_token().await.unwrap(), "00DXX!ACCESS");
+        assert_eq!(
+            auth.dpop().map(DpopKey::thumbprint),
+            Some(TEST_EC_THUMBPRINT)
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(proof_claims(&requests[0]).get("nonce"), None);
+        assert_eq!(proof_claims(&requests[1])["nonce"], "n1");
+
+        assert_eq!(&*auth.access_token().await.unwrap(), "00DXX!ACCESS");
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn refresh_without_dpop_reports_none_and_sends_no_header() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/services/oauth2/token"))
+            .respond_with(token_answer("Bearer"))
+            .mount(&server)
+            .await;
+        let auth = builder_with_required_fields()
+            .login_url(server.uri())
+            .build()
+            .unwrap();
+
+        assert!(auth.dpop().is_none());
+        assert_eq!(&*auth.access_token().await.unwrap(), "00DXX!ACCESS");
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].headers.get(DPOP_HEADER).is_none());
+    }
+
+    #[tokio::test]
+    async fn refresh_with_dpop_answers_the_challenge_and_adopts_rotation() {
+        let server = MockServer::start().await;
+        let bodies = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        Mock::given(method("POST"))
+            .and(path("/services/oauth2/token"))
+            .respond_with(SequencedResponder {
+                hits: Arc::new(AtomicUsize::new(0)),
+                request_bodies: bodies.clone(),
+                responses: vec![nonce_challenge(), dpop_token_response("A1", Some("R2"))],
+            })
+            .mount(&server)
+            .await;
+        let seen = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let auth = builder_with_required_fields()
+            .login_url(server.uri())
+            .token_ttl(Duration::ZERO)
+            .on_rotation(Arc::new(RecordingHandler { seen: seen.clone() }))
+            .dpop(dpop_key())
+            .build()
+            .unwrap();
+
+        assert_eq!(&*auth.access_token().await.unwrap(), "A1");
+        assert_eq!(*seen.lock().await, ["R2"]);
+        {
+            let bodies = bodies.lock().await;
+            assert_eq!(bodies.len(), 2);
+            assert!(bodies[0].contains(INITIAL_REFRESH_TOKEN), "{}", bodies[0]);
+            assert_eq!(
+                bodies[0], bodies[1],
+                "the challenge must not consume the refresh token"
+            );
+        }
+
+        // The next mint presents the adopted token under the cached nonce.
+        auth.access_token().await.unwrap();
+        let bodies = bodies.lock().await;
+        assert_eq!(bodies.len(), 3);
+        assert!(bodies[2].contains("refresh_token=R2"), "{}", bodies[2]);
+        assert!(!bodies[2].contains(INITIAL_REFRESH_TOKEN), "{}", bodies[2]);
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(proof_claims(&requests[0]).get("nonce"), None);
+        assert_eq!(proof_claims(&requests[1])["nonce"], "n1");
+        assert_eq!(proof_claims(&requests[2])["nonce"], "n1");
+    }
+
+    #[tokio::test]
+    async fn refresh_with_dpop_refuses_a_bearer_token_type_after_adopting_rotation() {
+        // Under rotation the refresh token the grant presented is dead once
+        // the 2xx arrives, and presenting it again revokes the family, so
+        // refusing the response must not discard the replacement it carried.
+        let server = MockServer::start().await;
+        let bodies = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        Mock::given(method("POST"))
+            .and(path("/services/oauth2/token"))
+            .respond_with(SequencedResponder {
+                hits: Arc::new(AtomicUsize::new(0)),
+                request_bodies: bodies.clone(),
+                responses: vec![
+                    token_response("BEARER-ACCESS", Some("R2")),
+                    dpop_token_response("A2", Some("R3")),
+                ],
+            })
+            .mount(&server)
+            .await;
+        let seen = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let auth = builder_with_required_fields()
+            .login_url(server.uri())
+            .on_rotation(Arc::new(RecordingHandler { seen: seen.clone() }))
+            .dpop(dpop_key())
+            .build()
+            .unwrap();
+
+        let err = auth.access_token().await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                AuthError::TokenTypeMismatch {
+                    expected: "DPoP",
+                    returned: Some(ref returned),
+                } if returned == "Bearer"
+            ),
+            "{err:?}"
+        );
+        assert_eq!(*seen.lock().await, ["R2"], "the rotation was discarded");
+
+        // Nothing was cached, and the next grant presents the replacement.
+        assert_eq!(&*auth.access_token().await.unwrap(), "A2");
+        let bodies = bodies.lock().await;
+        assert_eq!(bodies.len(), 2);
+        assert!(bodies[1].contains("refresh_token=R2"), "{}", bodies[1]);
+        assert!(!bodies[1].contains(INITIAL_REFRESH_TOKEN), "{}", bodies[1]);
+    }
+
+    #[tokio::test]
+    async fn seeded_token_with_dpop_reports_the_key() {
+        let server = MockServer::start().await; // no mock: a mint fails loudly
+        let auth = builder_with_required_fields()
+            .login_url(server.uri())
+            .initial_access_token("ISSUED-WITH-THE-REFRESH-TOKEN")
+            .dpop(dpop_key())
+            .build()
+            .unwrap();
+
+        assert_eq!(
+            &*auth.access_token().await.unwrap(),
+            "ISSUED-WITH-THE-REFRESH-TOKEN"
+        );
+        assert_eq!(
+            auth.dpop().map(DpopKey::thumbprint),
+            Some(TEST_EC_THUMBPRINT)
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn revoke_with_dpop_targets_the_instance_url() {
+        // The login host answers a revoke with a redirect instead of
+        // revoking, so a bound session revokes at the instance URL.
+        let login = MockServer::start().await;
+        let instance = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/services/oauth2/revoke"))
+            .respond_with(SequencedResponder {
+                hits: Arc::new(AtomicUsize::new(0)),
+                request_bodies: Arc::new(tokio::sync::Mutex::new(Vec::new())),
+                responses: vec![nonce_challenge(), ResponseTemplate::new(200)],
+            })
+            .mount(&instance)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/services/oauth2/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "MINTED",
+                "instance_url": instance.uri(),
+                "token_type": "DPoP",
+            })))
+            .mount(&login)
+            .await;
+        let auth = builder_with_required_fields()
+            .login_url(login.uri())
+            .instance_url(instance.uri())
+            .initial_access_token("SEED")
+            .dpop(dpop_key())
+            .build()
+            .unwrap();
+
+        auth.revoke().await.unwrap();
+
+        assert!(login.received_requests().await.unwrap().is_empty());
+        let requests = instance.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        let htu = format!("{}/services/oauth2/revoke", instance.uri());
+        for request in &requests {
+            assert_eq!(proof_claims(request)["htu"], htu);
+            assert_eq!(
+                String::from_utf8_lossy(&request.body),
+                format!("token={INITIAL_REFRESH_TOKEN}")
+            );
+        }
+        assert_eq!(proof_claims(&requests[0]).get("nonce"), None);
+        assert_eq!(proof_claims(&requests[1])["nonce"], "n1");
+
+        // The seed went with the revoke: the next call mints.
+        assert_eq!(&*auth.access_token().await.unwrap(), "MINTED");
+        assert_eq!(login.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn revoke_without_dpop_is_unchanged() {
+        let login = MockServer::start().await;
+        let instance = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/services/oauth2/revoke"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&login)
+            .await;
+        let auth = builder_with_required_fields()
+            .login_url(login.uri())
+            .instance_url(instance.uri())
+            .build()
+            .unwrap();
+
+        auth.revoke().await.unwrap();
+
+        assert!(instance.received_requests().await.unwrap().is_empty());
+        let requests = login.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].headers.get(DPOP_HEADER).is_none());
+        assert_eq!(
+            String::from_utf8_lossy(&requests[0].body),
+            format!("token={INITIAL_REFRESH_TOKEN}")
+        );
+    }
+
+    #[test]
+    fn debug_of_a_dpop_session_prints_no_key_material() {
+        let builder = builder_with_required_fields()
+            .private_key_pem_bytes(TEST_PEM)
+            .unwrap()
+            .dpop(dpop_key());
+        let builder_debug = format!("{builder:?}");
+        let auth_debug = format!("{:?}", builder.build().unwrap());
+        for debug in [builder_debug, auth_debug] {
+            assert!(debug.contains(TEST_EC_THUMBPRINT), "{debug}");
+            assert_no_key_material(&debug, TEST_EC_PEM);
+            assert_no_key_material(&debug, TEST_PEM);
+        }
     }
 }
