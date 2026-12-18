@@ -60,6 +60,10 @@
 //! of an `ApexLog` record, such as one an anonymous run produces, as raw
 //! text, which a JSON verb cannot read.
 //!
+//! [`apex_compile_results`](ToolingHandler::apex_compile_results)
+//! (API 68.0+) recompiles every Apex class and trigger marked invalid and
+//! returns [`ApexCompileResults`], listing the ones that still fail.
+//!
 //! [`ApexClass`]: https://developer.salesforce.com/docs/atlas.en-us.api_tooling.meta/api_tooling/tooling_api_objects_apexclass.htm
 //! [Status Codes]: https://developer.salesforce.com/docs/atlas.en-us.api_rest.meta/api_rest/errorcodes.htm
 //!
@@ -77,15 +81,30 @@
 //!   `/services/data/{version}/tooling/runTestsAsynchronous/` and friends,
 //!   reachable via the open-ended client escape hatch.
 
+mod compile;
+
+pub use compile::{ApexCompileProblem, ApexCompileResult, ApexCompileResults, ApexCompileStatus};
+
 use crate::Cirrus;
 use crate::error::{CirrusError, CirrusResult};
 use crate::response::{
     CompositeResponse, DescribeGlobal, ExecuteAnonymousResult, QueryResult, SObjectCreateResult,
     SearchResult,
 };
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+
+/// Reads a JSON `null` as the type's default. `#[serde(default)]` covers
+/// an absent key only, and the Tooling pages document `null` for empty
+/// lists on several of these resources.
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
 
 impl Cirrus {
     /// Returns a handler for Tooling API resources rooted at
@@ -328,6 +347,53 @@ impl<'a> ToolingHandler<'a> {
                 err.utf8_error().valid_up_to()
             ))
         })
+    }
+
+    /// Recompiles every Apex class and trigger marked invalid and returns
+    /// the ones that still fail to compile.
+    ///
+    /// Calls `POST /services/data/{api_version}/tooling/apexCompileResults`
+    /// with the empty JSON object the resource requires. Available in API
+    /// 68.0 and later and needs the Author Apex permission; an earlier API
+    /// version or a missing permission surfaces as
+    /// [`CirrusError::Api`].
+    ///
+    /// The call is synchronous. [`ApexCompileResults::results`] lists only
+    /// failures, with warnings reported alongside a failure's errors and
+    /// never on their own. A class or trigger that now compiles has its
+    /// `IsValid` field set back to `true`, which Salesforce saves on a
+    /// best-effort basis: the result can report success while `IsValid`
+    /// stays `false`.
+    ///
+    /// Because the call changes the org, the retry policy never sends it
+    /// again after a 5xx or a lost response; the failure surfaces to the
+    /// caller.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// # use cirrus::{Cirrus, ApexCompileStatus, auth::StaticTokenAuth};
+    /// # use std::sync::Arc;
+    /// # async fn example() -> Result<(), cirrus::CirrusError> {
+    /// # let auth = Arc::new(StaticTokenAuth::new("tok", "https://x.my.salesforce.com"));
+    /// # let sf = Cirrus::builder().auth(auth).build()?;
+    /// let outcome = sf.tooling().apex_compile_results().await?;
+    /// if outcome.status != ApexCompileStatus::Ok {
+    ///     for class in &outcome.results {
+    ///         for problem in &class.problems {
+    ///             println!("{}:{}: {}", class.name, problem.line, problem.message);
+    ///         }
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn apex_compile_results(&self) -> CirrusResult<ApexCompileResults> {
+        // The page requires exactly `{}` and answers any field with an
+        // error.
+        self.client
+            .post("tooling/apexCompileResults", &serde_json::json!({}))
+            .await
     }
 }
 
@@ -1193,6 +1259,145 @@ mod tests {
             crate::CirrusError::Api { status, errors, .. } => {
                 assert_eq!(status, 404);
                 assert_eq!(errors[0].error_code, "NOT_FOUND");
+            }
+            other => panic!("expected Api error, got {other:?}"),
+        }
+    }
+
+    // SOURCE: https://developer.salesforce.com/docs/platform/api-tooling/guide/intro-rest-resources-recompile-invalid-apex.html
+    // "Example Response Body on Partial Failure", verbatim.
+    fn compile_partial_failure_example() -> Value {
+        json!({
+          "status": "PARTIAL_FAILURE",
+          "results": [
+            {
+              "name": "MyInvalidClass",
+              "namespace": "MyNamespace",
+              "success": false,
+              "problems": [
+                {
+                  "line": 14,
+                  "column": 9,
+                  "message": "Variable does not exist: var1"
+                }
+              ],
+              "warnings": [
+                {
+                  "line": 0,
+                  "column": 0,
+                  "message": "Apex API version 18.0 is scheduled for retirement. Update to the latest API version to avoid compile failures."
+                }
+              ]
+            }
+          ]
+        })
+    }
+
+    #[tokio::test]
+    async fn apex_compile_results_posts_empty_object() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/services/data/v68.0/tooling/apexCompileResults"))
+            .and(body_json(json!({})))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(compile_partial_failure_example()),
+            )
+            .mount(&server)
+            .await;
+
+        let sf = fixture(server.uri());
+        let outcome = sf.tooling().apex_compile_results().await.unwrap();
+        assert_eq!(outcome.status, ApexCompileStatus::PartialFailure);
+        assert_eq!(outcome.results.len(), 1);
+        let class = &outcome.results[0];
+        assert_eq!(class.name, "MyInvalidClass");
+        assert_eq!(class.namespace, "MyNamespace");
+        assert!(!class.success);
+        assert_eq!(class.problems.len(), 1);
+        assert_eq!(class.problems[0].line, 14);
+        assert_eq!(class.problems[0].column, 9);
+        assert_eq!(class.problems[0].message, "Variable does not exist: var1");
+        assert_eq!(class.warnings.len(), 1);
+        assert_eq!(class.warnings[0].line, 0);
+        assert_eq!(class.warnings[0].column, 0);
+    }
+
+    #[tokio::test]
+    async fn apex_compile_results_ok_has_no_results() {
+        // SOURCE: same page, "Example Response Body on Successful Compilation".
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/services/data/v68.0/tooling/apexCompileResults"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+              "status": "OK",
+              "results": []
+            })))
+            .mount(&server)
+            .await;
+
+        let sf = fixture(server.uri());
+        let outcome = sf.tooling().apex_compile_results().await.unwrap();
+        assert_eq!(outcome.status, ApexCompileStatus::Ok);
+        assert!(outcome.results.is_empty());
+    }
+
+    #[tokio::test]
+    async fn apex_compile_results_unknown_status_falls_back() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/services/data/v68.0/tooling/apexCompileResults"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+              "status": "SOMETHING_NEW",
+              "results": []
+            })))
+            .mount(&server)
+            .await;
+
+        let sf = fixture(server.uri());
+        let outcome = sf.tooling().apex_compile_results().await.unwrap();
+        assert_eq!(outcome.status, ApexCompileStatus::Unknown);
+    }
+
+    #[tokio::test]
+    async fn apex_compile_results_is_not_replayed_on_5xx() {
+        // The call recompiles and resets IsValid, so a 503 surfaces
+        // instead of being sent again.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/services/data/v68.0/tooling/apexCompileResults"))
+            .respond_with(ResponseTemplate::new(503))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let sf = fixture(server.uri());
+        let err = sf.tooling().apex_compile_results().await.unwrap_err();
+        assert!(
+            matches!(err, crate::CirrusError::Api { status: 503, .. }),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn apex_compile_results_surfaces_error_array() {
+        // SOURCE: https://developer.salesforce.com/docs/atlas.en-us.api_rest.meta/api_rest/errorcodes.htm
+        // The standard `[{message, errorCode}]` error body on a 4xx.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/services/data/v68.0/tooling/apexCompileResults"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(json!([{
+                "message": "insufficient access rights on cross-reference id",
+                "errorCode": "INSUFFICIENT_ACCESS"
+            }])))
+            .mount(&server)
+            .await;
+
+        let sf = fixture(server.uri());
+        let err = sf.tooling().apex_compile_results().await.unwrap_err();
+        match err {
+            crate::CirrusError::Api { status, errors, .. } => {
+                assert_eq!(status, 403);
+                assert_eq!(errors[0].error_code, "INSUFFICIENT_ACCESS");
             }
             other => panic!("expected Api error, got {other:?}"),
         }
