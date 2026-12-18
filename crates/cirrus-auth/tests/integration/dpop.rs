@@ -56,8 +56,9 @@ async fn dpop_bound_token_is_revoked_with_a_proof() {
         .build()
         .expect("the token client should build");
 
-    // Revoking at the My Domain: the shared login host redirects a revoke
-    // instead of performing it.
+    // Revoking at the My Domain: in testing, the shared login host
+    // answered a revoke that carried no proof with a redirect instead of
+    // performing it.
     revoke_bound_token(&http, auth.instance_url(), &token, &key)
         .await
         .expect("a bound token should be revoked by a request that carries a proof");

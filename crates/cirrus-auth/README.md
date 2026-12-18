@@ -182,14 +182,14 @@ assert!(auth.dpop().is_some());
 
 With a key set, every token request carries a proof, a `400 use_dpop_nonce` challenge is answered once with the nonce Salesforce issues (the key remembers it), and a token that comes back as anything but `token_type: DPoP` fails with `AuthError::TokenTypeMismatch` instead of being used as a bearer token. A flow without a key sends plain bearer-flow requests, with no proof.
 
-A P-256 key signs with ES256 and an RSA key with RS256, as PKCS#8 (`PRIVATE KEY`) or, for RSA, PKCS#1 (`RSA PRIVATE KEY`). A SEC1 `EC PRIVATE KEY` is refused with the `openssl pkcs8` command that converts it. The public key needs no registration with Salesforce, because every proof carries it. `Debug` on a key, a flow or a builder prints the algorithm and thumbprint, never key material.
+A P-256 key signs with ES256 and an RSA key with RS256, as PKCS#8 (`PRIVATE KEY`) or, for RSA, PKCS#1 (`RSA PRIVATE KEY`). A SEC1 `EC PRIVATE KEY`, or the `EC PARAMETERS` block that `openssl ecparam -genkey` writes ahead of one, is refused with the `openssl` command that generates or converts the key. The public key needs no registration with Salesforce, because every proof carries it. `Debug` on a key, a flow or a builder prints the algorithm and thumbprint, never key material.
 
 Use one key per app and user, loaded the same way in every process. In testing, Salesforce kept one JWT Bearer session per user and re-bound it to the key of the latest grant, so a process with a different key took the session from the others on every mint.
 
 Flow specifics:
 
 - **Web Server**: `start` sends the key's thumbprint as `dpop_jkt` and folds it into the `PendingExchange`'s digest, so `complete` refuses a pending that another key, or none, started with `AuthError::FlowMismatch`. `refresh_auth` hands the key on to the `RefreshTokenAuthBuilder`.
-- **Refresh Token**: a session given a key upgrades a bearer refresh token to DPoP on its next refresh grant.
+- **Refresh Token**: the Salesforce Mobile SDK documentation describes a bearer refresh token being upgraded to DPoP on the next refresh grant that carries a proof, so a session given a key should upgrade one that way; this was not exercised here.
 - **Token Exchange**: a `TokenExchangeSession` carries no key, so keep it to sign the session's API requests and hand it to the `RefreshTokenAuthBuilder::dpop` of a session built from the refresh token.
 
 `revoke_bound_token(&client, base_url, token, &key)` revokes a bound token with a proof and answers a nonce challenge once. Give it the org's My Domain or instance URL: in testing, `login.salesforce.com` answered a revoke without a proof with a redirect to the org's pod, and a proof sent there was not tried. `RefreshTokenAuth::revoke` does this for a session with a key, and `WebServerFlow::revoke` and `TokenExchangeFlow::revoke` sign with theirs, so a DPoP flow's `login_url` should be the My Domain.

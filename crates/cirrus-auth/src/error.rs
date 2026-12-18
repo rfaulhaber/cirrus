@@ -90,16 +90,18 @@ pub enum AuthError {
 
     /// The [`PendingExchange`](crate::PendingExchange) handed to
     /// [`WebServerFlow::complete`](crate::WebServerFlow::complete) was
-    /// issued by a flow with a different consumer key, redirect URI or
-    /// login URL.
+    /// issued by a flow with a different consumer key, redirect URI,
+    /// login URL or DPoP key.
     ///
     /// An authorization code is bound to the client and redirect URI
     /// that requested it (RFC 6749 §4.1.3) and to the host that issued
-    /// it, so no other flow can redeem it. This is a configuration
-    /// problem, typically a sandbox authorization completed on a
-    /// production flow, and is caught before any request is sent.
+    /// it, so no other flow can redeem it; one requested with a
+    /// `dpop_jkt` is bound to that key as well (RFC 9449 §10). This is a
+    /// configuration problem, typically a sandbox authorization
+    /// completed on a production flow, and is caught before any request
+    /// is sent.
     #[error(
-        "OAuth callback was started by a flow with a different consumer key, redirect URI or login URL"
+        "OAuth callback was started by a flow with a different consumer key, redirect URI, login URL or DPoP key"
     )]
     FlowMismatch,
 
@@ -308,10 +310,12 @@ impl AuthError {
 const TOKEN_TYPE_CAP: usize = 64;
 
 /// `a "Bearer" token`, or `a token without a token_type` when the
-/// endpoint sent none, for the mismatch variant's `Display`.
+/// endpoint sent none, for the mismatch variant's `Display`. The value is
+/// server text, so it is printed with `Debug` quoting, which escapes
+/// control characters.
 fn issued_token(token_type: &Option<String>) -> String {
     match token_type {
-        Some(token_type) => format!("a \"{token_type}\" token"),
+        Some(token_type) => format!("a {token_type:?} token"),
         None => "a token without a token_type".to_owned(),
     }
 }
@@ -428,6 +432,15 @@ mod tests {
         );
         assert!(!bearer.is_transient());
         assert!(!missing.is_transient());
+    }
+
+    #[test]
+    fn token_type_mismatch_escapes_control_characters_in_the_issued_type() {
+        let err = AuthError::token_type_mismatch("DPoP", Some("Bear\ner\u{1b}[31m\"x"));
+        assert_eq!(
+            err.to_string(),
+            "token endpoint issued a \"Bear\\ner\\u{1b}[31m\\\"x\" token where a DPoP-bound token was required"
+        );
     }
 
     #[test]

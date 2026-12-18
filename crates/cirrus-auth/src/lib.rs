@@ -243,22 +243,25 @@ pub trait AuthSession: Send + Sync {
     /// the one the next proof from it carries.
     ///
     /// With `Some`, the token [`access_token`](Self::access_token) returns
-    /// is DPoP-bound (RFC 9449): a client sends it as
+    /// is expected to be DPoP-bound (RFC 9449): a client sends it as
     /// `Authorization: DPoP <token>` together with a fresh proof from
     /// [`DpopKey::proof`] on every request, and Salesforce refuses the
-    /// token without one.
+    /// token without one. The exception is a [`RefreshTokenAuth`] seeded
+    /// through `initial_access_token` with a bearer token it is
+    /// upgrading: it hands that token out until its next refresh grant.
     ///
-    /// A resource server never issues a nonce. The nonce a proof carries
-    /// is the one the token endpoint issued to this key, which the key
-    /// records. A client signs with [`DpopKey::proof_and_nonce`] to learn
-    /// which nonce each proof carried. When a resource server answers
-    /// `INVALID_AUTH_HEADER`, it calls [`DpopKey::clear_nonce_if`] with
-    /// the nonce the refused proof carried, [`invalidate`](Self::invalidate)s
-    /// the token and retries once with the token the next `access_token`
-    /// call returns, because that mint learns the nonce again. The clear
-    /// is conditional because every clone of the key shares one slot:
-    /// when many requests fail together, one request's late clear would
-    /// otherwise discard the fresh nonce another's mint has just stored.
+    /// Salesforce's resource servers did not issue a nonce in testing.
+    /// The nonce a proof carries is the one the token endpoint issued to
+    /// this key, and the key stores it. A client signs with
+    /// [`DpopKey::proof_and_nonce`] to learn which nonce each proof
+    /// carried. When a resource server answers `INVALID_AUTH_HEADER`, it
+    /// calls [`DpopKey::clear_nonce_if`] with the nonce the refused proof
+    /// carried, [`invalidate`](Self::invalidate)s the token and retries
+    /// once with the token the next `access_token` call returns, because
+    /// that mint learns the nonce again. The clear is conditional because
+    /// every clone of the key shares one slot: when many requests fail
+    /// together, one request's late clear would otherwise discard the
+    /// fresh nonce another's mint has just stored.
     ///
     /// The default is `None`. A custom session that holds DPoP-bound
     /// tokens must override it, or its clients send those tokens as bearer

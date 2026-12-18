@@ -73,8 +73,8 @@
 //! Give [`WebServerFlowBuilder::dpop`] that [`DpopKey`] and the flow sends
 //! its thumbprint as `dpop_jkt`, signs the code exchange with a proof, and
 //! hands the key to the [`RefreshTokenAuth`] that
-//! [`WebServerFlow::refresh_auth`] builds. Such a flow revokes only
-//! through the org's My Domain login URL; see [`WebServerFlow::revoke`].
+//! [`WebServerFlow::refresh_auth`] builds. Such a flow should use the
+//! org's My Domain login URL; see [`WebServerFlow::revoke`].
 //!
 //! ## The consumer secret
 //!
@@ -345,7 +345,8 @@ impl WebServerFlow {
     /// exchange with a proof, and fails with
     /// [`AuthError::TokenTypeMismatch`] when the token endpoint issues a
     /// token that is not `DPoP`. The code is spent by then, so the user
-    /// starts over from [`start`](Self::start).
+    /// starts over from [`start`](Self::start), and the tokens the server
+    /// issued are discarded unrevoked.
     pub async fn complete(
         &self,
         pending: PendingExchange,
@@ -442,10 +443,10 @@ impl WebServerFlow {
     /// A flow given a [`dpop`](WebServerFlowBuilder::dpop) key signs the
     /// request with a proof, as
     /// [`revoke_bound_token`](crate::revoke_bound_token) does, which a
-    /// token bound to the key needs. The shared login hosts answer a
-    /// revoke with a redirect instead of revoking, and the client follows
-    /// none, so such a flow revokes only when its `login_url` is the
-    /// org's My Domain login URL.
+    /// token bound to the key needs. In testing, the shared login host
+    /// answered a revoke that carried no proof with a redirect instead of
+    /// revoking, and the client follows none, so such a flow should use
+    /// the org's My Domain login URL as its `login_url`.
     //
     // Wire-shape provenance: observed, not documented. In the 2026-12-17
     // live probe (`results-required-2026-12-17T22-32-15-051Z.json`,
@@ -912,8 +913,8 @@ impl WebServerFlowBuilder {
     /// [`AuthError::TokenTypeMismatch`].
     /// [`refresh_auth`](WebServerFlow::refresh_auth) hands the key to the
     /// refresh session, and [`revoke`](WebServerFlow::revoke) signs its
-    /// request with it; revoke works only through the org's My Domain as
-    /// the `login_url`, which a DPoP flow should therefore use.
+    /// request with it; a DPoP flow should use the org's My Domain as its
+    /// `login_url`, which is where a revoke was observed to work.
     ///
     /// A [`PendingExchange`] records the key's thumbprint, so both phases
     /// must load the same key: `complete` refuses a pending that another

@@ -685,10 +685,11 @@ impl RefreshTokenAuthBuilder {
     /// requests with it, and [`revoke`](RefreshTokenAuth::revoke) signs its
     /// request with it too.
     ///
-    /// Giving a key to a session whose refresh token is a bearer token
-    /// upgrades it to DPoP on its next refresh grant (the Mobile SDK's
-    /// `upgradeToDPoP` is that grant). From then on the refresh token is
-    /// bound, and every grant that presents it needs this key.
+    /// Giving a key to a session whose refresh token is a bearer token is
+    /// expected to upgrade it to DPoP on its next refresh grant: the
+    /// Salesforce Mobile SDK documents that upgrade (`upgradeToDPoP`), and
+    /// it was not exercised here. Once the refresh token is bound, every
+    /// grant that presents it needs this key.
     pub fn dpop(mut self, key: DpopKey) -> Self {
         self.dpop = Some(key);
         self
@@ -2279,8 +2280,9 @@ mod tests {
 
     #[tokio::test]
     async fn revoke_with_dpop_targets_the_instance_url() {
-        // The login host answers a revoke with a redirect instead of
-        // revoking, so a bound session revokes at the instance URL.
+        // In testing, the login host answered a revoke that carried no
+        // proof with a redirect instead of revoking, so a bound session
+        // revokes at the instance URL.
         let login = MockServer::start().await;
         let instance = MockServer::start().await;
         Mock::given(method("POST"))

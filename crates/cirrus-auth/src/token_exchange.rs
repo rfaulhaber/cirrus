@@ -235,7 +235,8 @@ impl TokenExchangeFlow {
     /// answer that gets the request re-sent, once, with the nonce the
     /// challenge carries. A token the endpoint issues without
     /// `token_type: DPoP` fails with [`AuthError::TokenTypeMismatch`]; the
-    /// org has issued it by then and may treat the subject token as spent.
+    /// org has issued it by then and may treat the subject token as spent,
+    /// and the tokens it issued are discarded unrevoked.
     pub async fn exchange(
         &self,
         subject_token: &str,
@@ -272,7 +273,8 @@ impl TokenExchangeFlow {
         // probe (`results-required-2026-12-17T22-32-15-051Z.json`) had the
         // code exchange and the refresh grant challenged for a nonce and
         // redeemed on the retry; token exchange was not exercised, so the
-        // nonce retry here rests on those two.
+        // nonce retry here rests on those two. It also assumes the
+        // challenged request did not consume the subject token.
         let token = exchange(
             &self.http,
             &self.login_url,

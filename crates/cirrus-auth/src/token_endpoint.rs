@@ -861,8 +861,9 @@ pub(super) fn check_instance_url(expected: &str, response: &TokenResponse) -> Au
 ///
 /// A 200 is success. Salesforce answers every failure with a 400 and an
 /// OAuth error body whose code is `unsupported_token_type` or
-/// `invalid_token`, surfaced as [`AuthError::OAuth`]; a body in any other
-/// shape is [`AuthError::UnexpectedResponse`]. The request is sent once:
+/// `invalid_token`, surfaced as [`AuthError::OAuth`] whether the body is
+/// JSON or form-encoded; a body in neither shape is
+/// [`AuthError::UnexpectedResponse`]. The request is sent once:
 /// repeating a revocation whose answer was lost is harmless, but a repeat
 /// of one that landed answers `invalid_token`, so the caller decides
 /// whether to retry.
@@ -885,11 +886,12 @@ pub async fn revoke_token(http: &reqwest::Client, login_url: &str, token: &str) 
 ///
 /// The request carries a DPoP proof signed by `key`; presented without
 /// one, a bound access token is refused as `invalid_token`. `base_url`
-/// must be the org's My Domain or instance URL: `login.salesforce.com`
-/// answers a revoke with a redirect to the org's pod instead of
-/// revoking, which surfaces as [`AuthError::UnexpectedResponse`] with
-/// status 302 because the client follows no redirects. It must be
-/// `https` (loopback excepted).
+/// should be the org's My Domain or instance URL. In testing,
+/// `login.salesforce.com` answered a revoke that carried no proof with a
+/// redirect to the org's pod instead of revoking, which would surface
+/// here as [`AuthError::UnexpectedResponse`] with status 302 because the
+/// client follows no redirects; a proof sent to the login host was not
+/// tried. It must be `https` (loopback excepted).
 ///
 /// A 200 is success, and a failure surfaces as it does for
 /// [`revoke_token`]; an error body is read whether Salesforce sends it as
@@ -2620,8 +2622,9 @@ mod tests {
 
     #[tokio::test]
     async fn bound_revoke_reports_a_redirect_as_unexpected() {
-        // The shared login hosts answer a revoke with a 302 to the org's
-        // pod and do not revoke; the client follows no redirects.
+        // In testing, the shared login host answered a revoke that carried
+        // no proof with a 302 to the org's pod and did not revoke; the
+        // client follows no redirects.
         let server = wiremock::MockServer::start().await;
         mount_revoke_sequence(
             &server,

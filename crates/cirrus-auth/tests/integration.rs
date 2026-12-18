@@ -21,10 +21,10 @@
 //! ```
 //!
 //! Sequential (`-j 1`) is required for the `dpop` module: its tests revoke
-//! the user's session for the DPoP app, and every grant re-binds that
-//! session, so tests that overlap invalidate each other's tokens. The
-//! other modules are read-only and don't mutate org state, but run them
-//! sequentially too, per the workspace convention.
+//! the user's token for the DPoP app, so a test that overlaps another can
+//! have its token revoked mid-run. The other modules are read-only and
+//! don't mutate org state, but run them sequentially too, per the
+//! workspace convention.
 //!
 //! These tests share the **same environment variables** as the
 //! `cirrus` crate's integration tests; see `tests/integration/common.rs`

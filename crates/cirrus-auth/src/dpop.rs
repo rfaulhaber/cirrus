@@ -72,12 +72,19 @@ impl DpopKey {
     ///
     /// Anything else is refused with [`AuthError::InvalidArgument`]
     /// naming `dpop_key`: a public key or certificate, a key on another
-    /// curve, or a SEC1 `EC PRIVATE KEY`, whose reason carries the
-    /// `openssl pkcs8` command that converts it.
+    /// curve, or a SEC1 `EC PRIVATE KEY` (or the `EC PARAMETERS` block
+    /// that `openssl ecparam -genkey` writes ahead of one), whose reason
+    /// carries the `openssl` command that generates or converts it.
     pub fn from_pem_bytes(pem: &[u8]) -> AuthResult<Self> {
         let inner = match first_pem_label(pem) {
             None => Err(invalid_dpop_key(
                 "no PEM block found; expected a PRIVATE KEY or RSA PRIVATE KEY block",
+            )),
+            Some("EC PARAMETERS") => Err(invalid_dpop_key(
+                "the PEM begins with an EC PARAMETERS block, which `openssl ecparam -genkey` \
+                 writes ahead of the key and which cannot be read; generate the key with \
+                 `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256`, or convert \
+                 it with `openssl pkcs8 -topk8 -nocrypt -in key.pem -out key-pkcs8.pem`",
             )),
             Some("EC PRIVATE KEY") => Err(invalid_dpop_key(
                 "the PEM holds a SEC1 EC PRIVATE KEY block, which cannot be read; convert it \
@@ -140,7 +147,8 @@ impl DpopKey {
     /// resource requests need and token requests do not. The proof carries
     /// the nonce the key last [observed](Self::observe_nonce_from), if any.
     ///
-    /// The proof's `htu` is `url` without its query and fragment.
+    /// The proof's `htu` is `url` without its query, fragment and any
+    /// userinfo.
     pub fn proof(
         &self,
         method: &Method,
@@ -180,6 +188,10 @@ impl DpopKey {
         let mut htu = url.clone();
         htu.set_query(None);
         htu.set_fragment(None);
+        // Both setters fail only for a URL without a host, which has no
+        // userinfo to drop.
+        let _ = htu.set_username("");
+        let _ = htu.set_password(None);
 
         let mut claims = serde_json::json!({
             "jti": random_jti()?,
@@ -218,7 +230,8 @@ impl DpopKey {
     /// non-text value, leaves the nonce unchanged and returns `None`.
     ///
     /// Call this on every response from a Salesforce token endpoint, the
-    /// only place a nonce is issued: a resource server never sends one.
+    /// only place a nonce was issued in testing: no resource server sent
+    /// one.
     /// The key holds one nonce, shared by its clones, and Salesforce
     /// accepts it at the token endpoint and at the resource servers for
     /// about 24 hours.
@@ -527,6 +540,23 @@ mod tests {
     }
 
     #[test]
+    fn ec_parameters_block_is_refused_with_a_generation_hint() {
+        // What `openssl ecparam -name prime256v1 -genkey` writes: the curve
+        // parameters first, then the SEC1 key.
+        let pem = format!(
+            "-----BEGIN EC PARAMETERS-----\nBggqhkjOPQMBBw==\n-----END EC PARAMETERS-----\n{}",
+            std::str::from_utf8(SEC1_PEM).unwrap()
+        );
+        let reason = refusal(DpopKey::from_pem_bytes(pem.as_bytes()).unwrap_err());
+        assert!(reason.contains("EC PARAMETERS"), "{reason}");
+        assert!(
+            reason.contains("openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256"),
+            "{reason}"
+        );
+        assert!(reason.contains("openssl pkcs8 -topk8 -nocrypt"), "{reason}");
+    }
+
+    #[test]
     fn p384_key_is_refused() {
         let reason = refusal(DpopKey::from_pem_bytes(P384_PEM).unwrap_err());
         assert!(reason.contains("is not a valid P-256 key"), "{reason}");
@@ -626,6 +656,25 @@ mod tests {
         assert_eq!(
             payload["htu"],
             "https://x.my.salesforce.com/services/data/v68.0/query"
+        );
+    }
+
+    #[test]
+    fn htu_drops_userinfo() {
+        let key = DpopKey::from_pem_bytes(EC_PEM).unwrap();
+        let url =
+            Url::parse("https://user:secret@x.my.salesforce.com/services/oauth2/token").unwrap();
+        let (_, payload) = decode(&key.proof(&Method::POST, &url, None).unwrap());
+        assert_eq!(
+            payload["htu"],
+            "https://x.my.salesforce.com/services/oauth2/token"
+        );
+
+        let url = Url::parse("https://user@x.my.salesforce.com/services/oauth2/token").unwrap();
+        let (_, payload) = decode(&key.proof(&Method::POST, &url, None).unwrap());
+        assert_eq!(
+            payload["htu"],
+            "https://x.my.salesforce.com/services/oauth2/token"
         );
     }
 
