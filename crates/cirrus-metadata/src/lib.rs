@@ -538,10 +538,20 @@ impl MetadataClientBuilder {
     ///
     /// Fails when no [`auth`](Self::auth) session was supplied, when
     /// [`api_version`](Self::api_version) is not a bare `XX.X` number,
-    /// or when the auth session's instance URL would send the session
-    /// id in the clear.
+    /// when the auth session's instance URL would send the session id in
+    /// the clear, or when the session's tokens are DPoP-bound
+    /// ([`AuthSession::dpop`] returns a key): the client sends the token
+    /// in the envelope's `SessionHeader` with no DPoP proof, so
+    /// Salesforce would refuse each call.
     pub fn build(self) -> MetadataResult<MetadataClient> {
         let auth = self.auth.ok_or(MetadataError::MissingField("auth"))?;
+        if auth.dpop().is_some() {
+            return Err(MetadataError::InvalidArgument(
+                "auth: the session's tokens are DPoP-bound, and this client sends no DPoP \
+                 proofs; use a session without a DPoP key"
+                    .to_string(),
+            ));
+        }
         let api_version = self
             .api_version
             .unwrap_or_else(|| DEFAULT_API_VERSION.to_string());
@@ -669,6 +679,47 @@ mod tests {
     fn builder_requires_auth() {
         let err = MetadataClient::builder().build().unwrap_err();
         assert!(matches!(err, MetadataError::MissingField("auth")));
+    }
+
+    // A P-256 PKCS#8 key generated for these tests only.
+    const TEST_DPOP_KEY: &str = "-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgUhwemnZA7qq1H70a
+Xr3L1oU40DfRmEegMRYispR+1wuhRANCAARupBl2es8J7y86k3cej8b5dI/h4geU
+MSKoGkgtKIfPDl/jdfHdTqi4Xzlpt6vsFndN10ao3477BZFU8nZgSBzZ
+-----END PRIVATE KEY-----
+";
+
+    struct DpopBoundAuth(auth::DpopKey);
+
+    #[auth::async_trait]
+    impl AuthSession for DpopBoundAuth {
+        async fn access_token(&self) -> auth::AuthResult<std::borrow::Cow<'_, str>> {
+            Ok("tok".into())
+        }
+
+        fn instance_url(&self) -> &str {
+            "https://my-org.my.salesforce.com"
+        }
+
+        fn dpop(&self) -> Option<auth::DpopKey> {
+            Some(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn builder_refuses_a_dpop_bound_session() {
+        let key = auth::DpopKey::from_pem_bytes(TEST_DPOP_KEY.as_bytes()).unwrap();
+        let err = MetadataClient::builder()
+            .auth(Arc::new(DpopBoundAuth(key)))
+            .build()
+            .unwrap_err();
+        match err {
+            MetadataError::InvalidArgument(message) => {
+                assert!(message.starts_with("auth:"), "{message}");
+                assert!(message.contains("DPoP"), "{message}");
+            }
+            other => panic!("expected InvalidArgument, got {other:?}"),
+        }
     }
 
     #[test]
