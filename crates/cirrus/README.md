@@ -81,7 +81,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
   `Sforce-Locator` cursor pagination, or `result_pages` for parallel
   downloads), raw CSV downloads, and `list` for the org's existing jobs.
 - **Tooling API** — `tooling().{describe_global, sobject(name).*, query, search,
-  execute_anonymous}`.
+  execute_anonymous, apex_log_body, apex_compile_results, symbols}`.
+  `apex_compile_results` and `symbols` (beta) need API 68.0.
 - **Apex REST** — thin passthrough for custom `/services/apexrest/...`
   endpoints. `send_raw`
   keeps a non-JSON body or response, and an error body the class wrote, whole.

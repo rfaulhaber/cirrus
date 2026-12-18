@@ -60,6 +60,16 @@
 //! of an `ApexLog` record, such as one an anonymous run produces, as raw
 //! text, which a JSON verb cannot read.
 //!
+//! [`apex_compile_results`](ToolingHandler::apex_compile_results)
+//! (API 68.0+) recompiles every Apex class and trigger marked invalid and
+//! returns [`ApexCompileResults`], listing the ones that still fail.
+//!
+//! [`symbols`](ToolingHandler::symbols) (API 68.0+, beta) describes Apex
+//! types — built-in, custom and packaged classes, interfaces, enums,
+//! triggers and sObjects — as an [`ApexSymbols`] tree of members, generic
+//! type references and documentation, the data a code-completion tool
+//! needs.
+//!
 //! [`ApexClass`]: https://developer.salesforce.com/docs/atlas.en-us.api_tooling.meta/api_tooling/tooling_api_objects_apexclass.htm
 //! [Status Codes]: https://developer.salesforce.com/docs/atlas.en-us.api_rest.meta/api_rest/errorcodes.htm
 //!
@@ -77,15 +87,36 @@
 //!   `/services/data/{version}/tooling/runTestsAsynchronous/` and friends,
 //!   reachable via the open-ended client escape hatch.
 
+mod compile;
+mod symbols;
+
+pub use compile::{ApexCompileProblem, ApexCompileResult, ApexCompileResults, ApexCompileStatus};
+pub use symbols::{
+    ApexAccessor, ApexAnnotation, ApexAnnotationParameter, ApexField, ApexMethod,
+    ApexMethodParameter, ApexProperty, ApexSymbolCategory, ApexSymbols, ApexSymbolsRequest,
+    ApexTypeKind, ApexTypeReference, ApexTypeStub,
+};
+
 use crate::Cirrus;
 use crate::error::{CirrusError, CirrusResult};
 use crate::response::{
     CompositeResponse, DescribeGlobal, ExecuteAnonymousResult, QueryResult, SObjectCreateResult,
     SearchResult,
 };
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+
+/// Reads a JSON `null` as the type's default. `#[serde(default)]` covers
+/// an absent key only, and the Tooling pages document `null` for empty
+/// lists on several of these resources.
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
 
 impl Cirrus {
     /// Returns a handler for Tooling API resources rooted at
@@ -329,6 +360,115 @@ impl<'a> ToolingHandler<'a> {
             ))
         })
     }
+
+    /// Recompiles every Apex class and trigger marked invalid and returns
+    /// the ones that still fail to compile.
+    ///
+    /// Calls `POST /services/data/{api_version}/tooling/apexCompileResults`
+    /// with the empty JSON object the resource requires. Available in API
+    /// 68.0 and later and needs the Author Apex permission; an earlier API
+    /// version or a missing permission surfaces as
+    /// [`CirrusError::Api`].
+    ///
+    /// The call is synchronous. [`ApexCompileResults::results`] lists only
+    /// failures, with warnings reported alongside a failure's errors and
+    /// never on their own. A class or trigger that now compiles has its
+    /// `IsValid` field set back to `true`, which Salesforce saves on a
+    /// best-effort basis: the result can report success while `IsValid`
+    /// stays `false`.
+    ///
+    /// Because the call changes the org, the retry policy never sends it
+    /// again after a 5xx or a lost response; the failure surfaces to the
+    /// caller.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// # use cirrus::{Cirrus, ApexCompileStatus, auth::StaticTokenAuth};
+    /// # use std::sync::Arc;
+    /// # async fn example() -> Result<(), cirrus::CirrusError> {
+    /// # let auth = Arc::new(StaticTokenAuth::new("tok", "https://x.my.salesforce.com"));
+    /// # let sf = Cirrus::builder().auth(auth).build()?;
+    /// let outcome = sf.tooling().apex_compile_results().await?;
+    /// if outcome.status != ApexCompileStatus::Ok {
+    ///     for class in &outcome.results {
+    ///         for problem in &class.problems {
+    ///             println!("{}:{}: {}", class.name, problem.line, problem.message);
+    ///         }
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn apex_compile_results(&self) -> CirrusResult<ApexCompileResults> {
+        // The page requires exactly `{}` and answers any field with an
+        // error.
+        self.client
+            .post("tooling/apexCompileResults", &serde_json::json!({}))
+            .await
+    }
+
+    /// Describes Apex types: their members, signatures, annotations and
+    /// documentation.
+    ///
+    /// Calls
+    /// `GET /services/data/{api_version}/tooling/symbols?category=..[&namespace=..][&name=..]`.
+    /// Available in API 68.0 and later and needs the Author Apex and View
+    /// Setup permissions; an earlier API version or a missing permission
+    /// surfaces as [`CirrusError::Api`].
+    ///
+    /// The resource is a **beta** service, so its response shape can
+    /// change between releases. [`ApexSymbols`] reads a `null` list as
+    /// empty and ignores fields it does not model; if a change breaks it,
+    /// [`symbols_as`](Self::symbols_as) reads the response into a type of
+    /// the caller's choosing.
+    ///
+    /// Salesforce runs one request per org at a time: a second request
+    /// made while one is in progress fails. Do not fan these calls out
+    /// in parallel. For a type in an installed package, only its `global`
+    /// members are returned.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// # use cirrus::{Cirrus, ApexSymbolCategory, ApexSymbolsRequest, auth::StaticTokenAuth};
+    /// # use std::sync::Arc;
+    /// # async fn example() -> Result<(), cirrus::CirrusError> {
+    /// # let auth = Arc::new(StaticTokenAuth::new("tok", "https://x.my.salesforce.com"));
+    /// # let sf = Cirrus::builder().auth(auth).build()?;
+    /// let request = ApexSymbolsRequest::new(ApexSymbolCategory::Builtin)
+    ///     .namespace("System")
+    ///     .name("ApexPages");
+    /// let symbols = sf.tooling().symbols(&request).await?;
+    /// for stub in &symbols.type_stubs {
+    ///     for method in &stub.methods {
+    ///         println!("{}.{}", stub.name, method.name);
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn symbols(&self, request: &ApexSymbolsRequest) -> CirrusResult<ApexSymbols> {
+        self.symbols_as(request).await
+    }
+
+    /// Variant of [`symbols`](Self::symbols) that deserializes the response
+    /// as `R`, such as [`serde_json::Value`].
+    pub async fn symbols_as<R: DeserializeOwned>(
+        &self,
+        request: &ApexSymbolsRequest,
+    ) -> CirrusResult<R> {
+        let mut query = vec![("category", request.category.as_str())];
+        // An empty namespace is sent as `namespace=`, which the resource
+        // reads as "the org's own namespace only".
+        if let Some(namespace) = &request.namespace {
+            query.push(("namespace", namespace.as_str()));
+        }
+        if let Some(name) = &request.name {
+            query.push(("name", name.as_str()));
+        }
+        self.client.get_with_query("tooling/symbols", &query).await
+    }
 }
 
 /// Handler scoped to a single Tooling-API sObject. Returned by
@@ -485,7 +625,9 @@ mod tests {
     use crate::auth::StaticTokenAuth;
     use serde_json::json;
     use std::sync::Arc;
-    use wiremock::matchers::{body_json, header, method, path, path_regex, query_param};
+    use wiremock::matchers::{
+        body_json, header, method, path, path_regex, query_param, query_param_is_missing,
+    };
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn fixture(uri: String) -> Cirrus {
@@ -1196,5 +1338,520 @@ mod tests {
             }
             other => panic!("expected Api error, got {other:?}"),
         }
+    }
+
+    // SOURCE: https://developer.salesforce.com/docs/platform/api-tooling/guide/intro-rest-resources-recompile-invalid-apex.html
+    // "Example Response Body on Partial Failure", verbatim.
+    fn compile_partial_failure_example() -> Value {
+        json!({
+          "status": "PARTIAL_FAILURE",
+          "results": [
+            {
+              "name": "MyInvalidClass",
+              "namespace": "MyNamespace",
+              "success": false,
+              "problems": [
+                {
+                  "line": 14,
+                  "column": 9,
+                  "message": "Variable does not exist: var1"
+                }
+              ],
+              "warnings": [
+                {
+                  "line": 0,
+                  "column": 0,
+                  "message": "Apex API version 18.0 is scheduled for retirement. Update to the latest API version to avoid compile failures."
+                }
+              ]
+            }
+          ]
+        })
+    }
+
+    #[tokio::test]
+    async fn apex_compile_results_posts_empty_object() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/services/data/v68.0/tooling/apexCompileResults"))
+            .and(body_json(json!({})))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(compile_partial_failure_example()),
+            )
+            .mount(&server)
+            .await;
+
+        let sf = fixture(server.uri());
+        let outcome = sf.tooling().apex_compile_results().await.unwrap();
+        assert_eq!(outcome.status, ApexCompileStatus::PartialFailure);
+        assert_eq!(outcome.results.len(), 1);
+        let class = &outcome.results[0];
+        assert_eq!(class.name, "MyInvalidClass");
+        assert_eq!(class.namespace, "MyNamespace");
+        assert!(!class.success);
+        assert_eq!(class.problems.len(), 1);
+        assert_eq!(class.problems[0].line, 14);
+        assert_eq!(class.problems[0].column, 9);
+        assert_eq!(class.problems[0].message, "Variable does not exist: var1");
+        assert_eq!(class.warnings.len(), 1);
+        assert_eq!(class.warnings[0].line, 0);
+        assert_eq!(class.warnings[0].column, 0);
+    }
+
+    #[tokio::test]
+    async fn apex_compile_results_ok_has_no_results() {
+        // SOURCE: same page, "Example Response Body on Successful Compilation".
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/services/data/v68.0/tooling/apexCompileResults"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+              "status": "OK",
+              "results": []
+            })))
+            .mount(&server)
+            .await;
+
+        let sf = fixture(server.uri());
+        let outcome = sf.tooling().apex_compile_results().await.unwrap();
+        assert_eq!(outcome.status, ApexCompileStatus::Ok);
+        assert!(outcome.results.is_empty());
+    }
+
+    #[tokio::test]
+    async fn apex_compile_results_unknown_status_falls_back() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/services/data/v68.0/tooling/apexCompileResults"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+              "status": "SOMETHING_NEW",
+              "results": []
+            })))
+            .mount(&server)
+            .await;
+
+        let sf = fixture(server.uri());
+        let outcome = sf.tooling().apex_compile_results().await.unwrap();
+        assert_eq!(outcome.status, ApexCompileStatus::Unknown);
+    }
+
+    #[tokio::test]
+    async fn apex_compile_results_is_not_replayed_on_5xx() {
+        // The call recompiles and resets IsValid, so a 503 surfaces
+        // instead of being sent again.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/services/data/v68.0/tooling/apexCompileResults"))
+            .respond_with(ResponseTemplate::new(503))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let sf = fixture(server.uri());
+        let err = sf.tooling().apex_compile_results().await.unwrap_err();
+        assert!(
+            matches!(err, crate::CirrusError::Api { status: 503, .. }),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn apex_compile_results_surfaces_error_array() {
+        // SOURCE: https://developer.salesforce.com/docs/atlas.en-us.api_rest.meta/api_rest/errorcodes.htm
+        // The standard `[{message, errorCode}]` error body on a 4xx.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/services/data/v68.0/tooling/apexCompileResults"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(json!([{
+                "message": "insufficient access rights on cross-reference id",
+                "errorCode": "INSUFFICIENT_ACCESS"
+            }])))
+            .mount(&server)
+            .await;
+
+        let sf = fixture(server.uri());
+        let err = sf.tooling().apex_compile_results().await.unwrap_err();
+        match err {
+            crate::CirrusError::Api { status, errors, .. } => {
+                assert_eq!(status, 403);
+                assert_eq!(errors[0].error_code, "INSUFFICIENT_ACCESS");
+            }
+            other => panic!("expected Api error, got {other:?}"),
+        }
+    }
+
+    // SOURCE: https://developer.salesforce.com/docs/platform/api-tooling/guide/intro-rest-resources-apex-symbols.html
+    // "Example Response Body (excerpt)", verbatim, for the page's example
+    // request `?category=builtin&namespace=System&name=ApexPages`.
+    fn symbols_example() -> Value {
+        json!({
+          "typeStubs": [
+            {
+              "name": "ApexPages",
+              "namespacePrefix": "System",
+              "kind": "CLASS",
+              "modifiers": ["global"],
+              "annotations": [],
+              "superClass": null,
+              "interfaces": [],
+              "typeParameters": null,
+              "fields": [],
+              "properties": [],
+              "methods": [
+                {
+                  "name": "addMessage",
+                  "isConstructor": null,
+                  "returnType": {
+                    "namespacePrefix": null,
+                    "name": "void",
+                    "typeParameters": null
+                  },
+                  "modifiers": ["global", "static"],
+                  "annotations": [],
+                  "parameters": [
+                    {
+                      "name": "message",
+                      "type": {
+                        "namespacePrefix": "ApexPages",
+                        "name": "Message",
+                        "typeParameters": null
+                      },
+                      "annotations": [],
+                      "documentation": ""
+                    }
+                  ],
+                  "documentation": "Add a message to the current page context.",
+                  "definingType": null,
+                  "minVersion": null,
+                  "maxVersion": null,
+                  "minApiVersion": null,
+                  "maxApiVersion": null
+                }
+              ],
+              "innerTypes": [],
+              "triggerOperations": null,
+              "documentation": "Use ApexPages to add and check for messages associated...",
+              "triggerObjectType": null,
+              "compileError": null,
+              "minVersion": null,
+              "maxVersion": null,
+              "minApiVersion": null,
+              "maxApiVersion": null
+            }
+          ]
+        })
+    }
+
+    async fn mount_symbols(server: &MockServer, mock: wiremock::MockBuilder, body: Value) {
+        mock.and(path("/services/data/v68.0/tooling/symbols"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn symbols_matches_documented_example() {
+        let server = MockServer::start().await;
+        mount_symbols(
+            &server,
+            Mock::given(method("GET"))
+                .and(query_param("category", "builtin"))
+                .and(query_param("namespace", "System"))
+                .and(query_param("name", "ApexPages")),
+            symbols_example(),
+        )
+        .await;
+
+        let sf = fixture(server.uri());
+        let request = ApexSymbolsRequest::new(ApexSymbolCategory::Builtin)
+            .namespace("System")
+            .name("ApexPages");
+        let symbols = sf.tooling().symbols(&request).await.unwrap();
+        assert_eq!(symbols.type_stubs.len(), 1);
+        let stub = &symbols.type_stubs[0];
+        assert_eq!(stub.name, "ApexPages");
+        assert_eq!(stub.namespace_prefix.as_deref(), Some("System"));
+        assert_eq!(stub.kind, Some(ApexTypeKind::Class));
+        assert_eq!(stub.modifiers, ["global"]);
+        assert!(stub.super_class.is_none());
+        assert!(stub.type_parameters.is_empty());
+        assert!(stub.trigger_operations.is_empty());
+        assert!(stub.compile_error.is_none());
+        assert_eq!(stub.methods.len(), 1);
+        let method = &stub.methods[0];
+        assert_eq!(method.name, "addMessage");
+        assert!(!method.is_constructor);
+        assert_eq!(method.return_type.as_ref().unwrap().name, "void");
+        assert_eq!(method.modifiers, ["global", "static"]);
+        assert_eq!(method.parameters.len(), 1);
+        let parameter = &method.parameters[0];
+        assert_eq!(parameter.name, "message");
+        let parameter_type = parameter.type_ref.as_ref().unwrap();
+        assert_eq!(
+            parameter_type.namespace_prefix.as_deref(),
+            Some("ApexPages")
+        );
+        assert_eq!(parameter_type.name, "Message");
+        assert!(parameter_type.type_parameters.is_empty());
+    }
+
+    #[tokio::test]
+    async fn symbols_omits_unset_filters() {
+        let server = MockServer::start().await;
+        mount_symbols(
+            &server,
+            Mock::given(method("GET"))
+                .and(query_param("category", "sobject"))
+                .and(query_param_is_missing("namespace"))
+                .and(query_param_is_missing("name")),
+            json!({"typeStubs": []}),
+        )
+        .await;
+
+        let sf = fixture(server.uri());
+        let request = ApexSymbolsRequest::new(ApexSymbolCategory::SObject);
+        let symbols = sf.tooling().symbols(&request).await.unwrap();
+        assert!(symbols.type_stubs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn symbols_sends_empty_namespace_for_local_only() {
+        // An empty `namespace=` restricts the result to the org's own
+        // namespace; leaving the parameter out returns every namespace.
+        let server = MockServer::start().await;
+        mount_symbols(
+            &server,
+            Mock::given(method("GET"))
+                .and(query_param("category", "database"))
+                .and(query_param("namespace", ""))
+                .and(query_param_is_missing("name")),
+            json!({"typeStubs": []}),
+        )
+        .await;
+
+        let sf = fixture(server.uri());
+        let request = ApexSymbolsRequest::new(ApexSymbolCategory::Database).namespace("");
+        sf.tooling().symbols(&request).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn symbols_encodes_filter_values() {
+        let server = MockServer::start().await;
+        mount_symbols(
+            &server,
+            Mock::given(method("GET"))
+                .and(query_param("category", "sobject"))
+                .and(query_param("name", "A&b=c +d__c")),
+            json!({"typeStubs": []}),
+        )
+        .await;
+
+        let sf = fixture(server.uri());
+        let request = ApexSymbolsRequest::new(ApexSymbolCategory::SObject).name("A&b=c +d__c");
+        sf.tooling().symbols(&request).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn symbols_tolerates_compile_error_stub_with_nulls() {
+        // Built from the page's note that when `compileError` has a value
+        // "other properties of the type stub can be `null` or empty"; the
+        // page publishes no example of such a stub.
+        let server = MockServer::start().await;
+        mount_symbols(
+            &server,
+            Mock::given(method("GET")),
+            json!({"typeStubs": [{
+                "name": "Broken",
+                "namespacePrefix": "",
+                "kind": "CLASS",
+                "modifiers": null,
+                "annotations": null,
+                "interfaces": null,
+                "fields": null,
+                "properties": null,
+                "methods": null,
+                "innerTypes": null,
+                "compileError": "Unexpected token"
+            }]}),
+        )
+        .await;
+
+        let sf = fixture(server.uri());
+        let request = ApexSymbolsRequest::new(ApexSymbolCategory::Database);
+        let symbols = sf.tooling().symbols(&request).await.unwrap();
+        let stub = &symbols.type_stubs[0];
+        assert_eq!(stub.compile_error.as_deref(), Some("Unexpected token"));
+        assert_eq!(stub.namespace_prefix.as_deref(), Some(""));
+        assert!(stub.modifiers.is_empty());
+        assert!(stub.annotations.is_empty());
+        assert!(stub.interfaces.is_empty());
+        assert!(stub.fields.is_empty());
+        assert!(stub.properties.is_empty());
+        assert!(stub.methods.is_empty());
+        assert!(stub.inner_types.is_empty());
+        assert!(stub.documentation.is_none());
+    }
+
+    #[tokio::test]
+    async fn symbols_unknown_kind_falls_back() {
+        let server = MockServer::start().await;
+        mount_symbols(
+            &server,
+            Mock::given(method("GET")),
+            json!({"typeStubs": [{"name": "Thing", "kind": "RECORD"}]}),
+        )
+        .await;
+
+        let sf = fixture(server.uri());
+        let request = ApexSymbolsRequest::new(ApexSymbolCategory::Database);
+        let symbols = sf.tooling().symbols(&request).await.unwrap();
+        assert_eq!(symbols.type_stubs[0].kind, Some(ApexTypeKind::Unknown));
+    }
+
+    #[tokio::test]
+    async fn symbols_reads_trigger_and_inner_types() {
+        // Field names and value shapes from the page's Type Stubs,
+        // Properties and Type Reference tables; the page's only example
+        // is a class, so this fixture is assembled from those tables.
+        let server = MockServer::start().await;
+        mount_symbols(
+            &server,
+            Mock::given(method("GET")),
+            json!({"typeStubs": [
+                {
+                    "name": "AccountTrigger",
+                    "namespacePrefix": null,
+                    "kind": "TRIGGER",
+                    "triggerOperations": ["BEFORE INSERT", "AFTER UPDATE"],
+                    "triggerObjectType": {
+                        "namespacePrefix": null,
+                        "name": "Account",
+                        "typeParameters": null
+                    }
+                },
+                {
+                    "name": "Outer",
+                    "namespacePrefix": "",
+                    "kind": "CLASS",
+                    "properties": [{
+                        "name": "count",
+                        "type": {"namespacePrefix": "System", "name": "Integer", "typeParameters": null},
+                        "modifiers": ["public"],
+                        "annotations": [{
+                            "name": "AuraEnabled",
+                            "parameters": [{
+                                "name": "cacheable",
+                                "type": {"namespacePrefix": "System", "name": "Boolean", "typeParameters": null},
+                                "value": "true"
+                            }],
+                            "documentation": null
+                        }],
+                        "getter": {"modifiers": ["public"], "documentation": ""},
+                        "minApiVersion": 45.0
+                    }],
+                    "fields": [{
+                        "name": "names",
+                        "type": {
+                            "namespacePrefix": "System",
+                            "name": "List",
+                            "typeParameters": [{"namespacePrefix": "System", "name": "String", "typeParameters": null}]
+                        },
+                        "modifiers": ["private"]
+                    }],
+                    "innerTypes": [{"name": "Inner", "kind": "ENUM"}]
+                }
+            ]}),
+        )
+        .await;
+
+        let sf = fixture(server.uri());
+        let request = ApexSymbolsRequest::new(ApexSymbolCategory::Database);
+        let symbols = sf.tooling().symbols(&request).await.unwrap();
+
+        let trigger = &symbols.type_stubs[0];
+        assert_eq!(trigger.kind, Some(ApexTypeKind::Trigger));
+        assert_eq!(
+            trigger.trigger_operations,
+            ["BEFORE INSERT", "AFTER UPDATE"]
+        );
+        assert_eq!(
+            trigger.trigger_object_type.as_ref().unwrap().name,
+            "Account"
+        );
+
+        let outer = &symbols.type_stubs[1];
+        let property = &outer.properties[0];
+        assert_eq!(property.type_ref.as_ref().unwrap().name, "Integer");
+        assert_eq!(property.getter.as_ref().unwrap().modifiers, ["public"]);
+        assert!(property.setter.is_none());
+        assert_eq!(property.min_api_version, Some(45.0));
+        let annotation = &property.annotations[0];
+        assert_eq!(annotation.name, "AuraEnabled");
+        assert_eq!(annotation.parameters[0].value.as_deref(), Some("true"));
+        let list = outer.fields[0].type_ref.as_ref().unwrap();
+        assert_eq!(list.type_parameters[0].name, "String");
+        assert_eq!(outer.inner_types[0].name, "Inner");
+        assert_eq!(outer.inner_types[0].kind, Some(ApexTypeKind::Enum));
+    }
+
+    #[tokio::test]
+    async fn symbols_as_returns_caller_type() {
+        let server = MockServer::start().await;
+        mount_symbols(&server, Mock::given(method("GET")), symbols_example()).await;
+
+        let sf = fixture(server.uri());
+        let request = ApexSymbolsRequest::new(ApexSymbolCategory::Builtin);
+        let v: Value = sf.tooling().symbols_as(&request).await.unwrap();
+        assert_eq!(v["typeStubs"][0]["name"], "ApexPages");
+    }
+
+    #[tokio::test]
+    async fn symbols_surfaces_error_array() {
+        // SOURCE: https://developer.salesforce.com/docs/atlas.en-us.api_rest.meta/api_rest/errorcodes.htm
+        // The page says a missing or unsupported `category` fails the
+        // request; the standard error array is assumed for that failure.
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/services/data/v68.0/tooling/symbols"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!([{
+                "message": "Invalid category",
+                "errorCode": "INVALID_INPUT"
+            }])))
+            .mount(&server)
+            .await;
+
+        let sf = fixture(server.uri());
+        let request = ApexSymbolsRequest::new(ApexSymbolCategory::Dynamic);
+        let err = sf.tooling().symbols(&request).await.unwrap_err();
+        assert!(
+            matches!(err, crate::CirrusError::Api { status: 400, .. }),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn symbols_round_trips_through_serialize() {
+        let parsed: ApexSymbols = serde_json::from_value(symbols_example()).unwrap();
+        let again: ApexSymbols =
+            serde_json::from_value(serde_json::to_value(&parsed).unwrap()).unwrap();
+        assert_eq!(again.type_stubs[0].name, "ApexPages");
+        assert_eq!(again.type_stubs[0].methods.len(), 1);
+        assert_eq!(
+            again.type_stubs[0].methods[0].parameters[0]
+                .type_ref
+                .as_ref()
+                .unwrap()
+                .name,
+            "Message"
+        );
+    }
+
+    #[test]
+    fn apex_symbol_category_as_str_matches_wire() {
+        assert_eq!(ApexSymbolCategory::Builtin.as_str(), "builtin");
+        assert_eq!(ApexSymbolCategory::Database.as_str(), "database");
+        assert_eq!(ApexSymbolCategory::Dynamic.as_str(), "dynamic");
+        assert_eq!(ApexSymbolCategory::SObject.as_str(), "sobject");
+        assert_eq!(ApexSymbolCategory::SObject.to_string(), "sobject");
     }
 }
