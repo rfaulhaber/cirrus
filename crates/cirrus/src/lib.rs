@@ -1953,11 +1953,22 @@ impl CirrusBuilder {
     ///
     /// Fails when no [`auth`](Self::auth) session was supplied, when
     /// [`api_version`](Self::api_version) isn't a version segment
-    /// Salesforce recognizes or is older than [`MIN_API_VERSION`], or
-    /// when the auth session's instance URL would send the session token
-    /// in the clear.
+    /// Salesforce recognizes or is older than [`MIN_API_VERSION`], when
+    /// the auth session's instance URL would send the session token in
+    /// the clear, or when the session's tokens are DPoP-bound
+    /// ([`AuthSession::dpop`] returns a key): the client sends every
+    /// token as a bearer token and signs no DPoP proof, so Salesforce
+    /// would refuse each request.
     pub fn build(self) -> CirrusResult<Cirrus> {
         let auth = self.auth.ok_or(CirrusError::MissingField("auth"))?;
+        if auth.dpop().is_some() {
+            return Err(CirrusError::InvalidInput {
+                field: "auth",
+                message: "the session's tokens are DPoP-bound, and this client sends no DPoP \
+                          proofs; use a session without a DPoP key"
+                    .to_string(),
+            });
+        }
         let api_version = self
             .api_version
             .unwrap_or_else(|| DEFAULT_API_VERSION.to_string());
@@ -2201,6 +2212,47 @@ mod tests {
     fn build_requires_auth() {
         let err = Cirrus::builder().build().unwrap_err();
         assert!(matches!(err, CirrusError::MissingField("auth")));
+    }
+
+    // A P-256 PKCS#8 key generated for these tests only.
+    const TEST_DPOP_KEY: &str = "-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgUhwemnZA7qq1H70a
+Xr3L1oU40DfRmEegMRYispR+1wuhRANCAARupBl2es8J7y86k3cej8b5dI/h4geU
+MSKoGkgtKIfPDl/jdfHdTqi4Xzlpt6vsFndN10ao3477BZFU8nZgSBzZ
+-----END PRIVATE KEY-----
+";
+
+    struct DpopBoundAuth(crate::auth::DpopKey);
+
+    #[crate::auth::async_trait]
+    impl AuthSession for DpopBoundAuth {
+        async fn access_token(&self) -> crate::auth::AuthResult<std::borrow::Cow<'_, str>> {
+            Ok("tok".into())
+        }
+
+        fn instance_url(&self) -> &str {
+            "https://my-org.my.salesforce.com"
+        }
+
+        fn dpop(&self) -> Option<crate::auth::DpopKey> {
+            Some(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn build_refuses_a_dpop_bound_session() {
+        let key = crate::auth::DpopKey::from_pem_bytes(TEST_DPOP_KEY.as_bytes()).unwrap();
+        let err = Cirrus::builder()
+            .auth(Arc::new(DpopBoundAuth(key)))
+            .build()
+            .unwrap_err();
+        match err {
+            CirrusError::InvalidInput { field, message } => {
+                assert_eq!(field, "auth");
+                assert!(message.contains("DPoP"), "{message}");
+            }
+            other => panic!("expected InvalidInput, got {other:?}"),
+        }
     }
 
     #[test]

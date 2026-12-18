@@ -710,7 +710,9 @@ impl PendingExchange {
 /// Result of a successful authorization-code exchange.
 #[derive(Clone)]
 pub struct CompletedSession {
-    /// Bearer access token for immediate API calls.
+    /// Access token for immediate API calls. A bearer token, or a
+    /// DPoP-bound one when the flow has a [`DpopKey`], which is refused
+    /// unless each request carries a fresh proof.
     pub access_token: String,
     /// Long-lived refresh token. Present only if the connected app's
     /// scopes include `refresh_token` and the user granted it.

@@ -121,6 +121,8 @@ retry once with a fresh token, transparently. Any other 401 — one an Apex REST
 class sets, say — is surfaced as-is. Compare-and-swap semantics avoid
 clobbering a token a concurrent task just refreshed.
 
+The client sends every token as a bearer token and signs no DPoP proofs, so `build()` refuses a session built with a DPoP key (`.dpop(key)` on a flow builder) with `CirrusError::InvalidInput { field: "auth", .. }`.
+
 The flows live in the [`cirrus-auth`](../cirrus-auth/) sub-crate and are
 re-exported as `cirrus::auth::*` — `cirrus = "0.8.0"` alone is enough; you
 don't need to add `cirrus-auth` to your `Cargo.toml`. Auth errors come

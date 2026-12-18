@@ -303,7 +303,9 @@ impl TokenExchangeFlow {
 /// Result of a successful Token Exchange.
 #[derive(Clone)]
 pub struct TokenExchangeSession {
-    /// Bearer access token for immediate Salesforce API calls.
+    /// Access token for immediate Salesforce API calls. A bearer token,
+    /// or a DPoP-bound one when the flow has a [`DpopKey`], which is
+    /// refused unless each request carries a fresh proof.
     pub access_token: String,
     /// Refresh token, if the connected app + requested scopes caused one
     /// to be issued.

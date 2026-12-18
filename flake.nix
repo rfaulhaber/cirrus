@@ -8,6 +8,7 @@
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    sfdx-nix.url = "github:rfaulhaber/sfdx-nix";
   };
 
   outputs = inputs @ {
@@ -85,6 +86,7 @@
             cargo-hack
             # for salesforce docs skill
             nodejs
+            inputs'.sfdx-nix.packages.default
           ];
         };
       };

@@ -57,7 +57,9 @@
 //! challenge and fails with [`AuthError::TokenTypeMismatch`] on a token
 //! that comes back unbound. The session reports the key through
 //! [`AuthSession::dpop`] so a client can sign its own requests, and
-//! [`revoke_bound_token`] signs out a bound token. The [`dpop`] module
+//! [`revoke_bound_token`] signs out a bound token. The `cirrus` REST
+//! client and the `cirrus-metadata` SOAP client send no proofs, so their
+//! builders refuse a session that reports a key. The [`dpop`] module
 //! covers the key formats and why every process serving one app and user
 //! must load the same key.
 //!
@@ -262,6 +264,11 @@ pub trait AuthSession: Send + Sync {
     /// every clone of the key shares one slot: when many requests fail
     /// together, one request's late clear would otherwise discard the
     /// fresh nonce another's mint has just stored.
+    ///
+    /// The `cirrus` REST client and the `cirrus-metadata` SOAP client do
+    /// not sign proofs: their builders refuse a session whose `dpop`
+    /// returns a key, so a DPoP-bound session serves a client that
+    /// attaches the proof itself.
     ///
     /// The default is `None`. A custom session that holds DPoP-bound
     /// tokens must override it, or its clients send those tokens as bearer

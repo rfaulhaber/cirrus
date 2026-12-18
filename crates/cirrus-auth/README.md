@@ -182,6 +182,8 @@ assert!(auth.dpop().is_some());
 
 With a key set, every token request carries a proof, a `400 use_dpop_nonce` challenge is answered once with the nonce Salesforce issues (the key remembers it), and a token that comes back as anything but `token_type: DPoP` fails with `AuthError::TokenTypeMismatch` instead of being used as a bearer token. A flow without a key sends plain bearer-flow requests, with no proof.
 
+The `cirrus` REST client and the `cirrus-metadata` SOAP client do not send DPoP proofs, so `Cirrus::builder().build()` and `MetadataClient::builder().build()` refuse a session whose `dpop()` returns a key. A DPoP-bound session is for a client that sends `Authorization: DPoP` and a proof from `DpopKey::proof` itself.
+
 A P-256 key signs with ES256 and an RSA key with RS256, as PKCS#8 (`PRIVATE KEY`) or, for RSA, PKCS#1 (`RSA PRIVATE KEY`). A SEC1 `EC PRIVATE KEY`, or the `EC PARAMETERS` block that `openssl ecparam -genkey` writes ahead of one, is refused with the `openssl` command that generates or converts the key. The public key needs no registration with Salesforce, because every proof carries it. `Debug` on a key, a flow or a builder prints the algorithm and thumbprint, never key material.
 
 Use one key per app and user, loaded the same way in every process. In testing, Salesforce kept one JWT Bearer session per user and re-bound it to the key of the latest grant, so a process with a different key took the session from the others on every mint.

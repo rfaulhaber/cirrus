@@ -32,6 +32,7 @@ you need anything beyond `deployRequest`.
   without an explicit `cirrus-auth` line in `Cargo.toml`.
 - Shares the `AuthSession` trait with `cirrus`: one `Arc<dyn AuthSession>`
   drives both clients side-by-side.
+- Signs no DPoP proofs, so `build()` refuses a session built with a DPoP key (`.dpop(key)` on a flow builder) with `MetadataError::InvalidArgument`.
 
 ## What's covered
 
