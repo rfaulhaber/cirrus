@@ -25,7 +25,7 @@ sleeps and the auth-cache synchronization both rely on it. Add tokio alongside
 
 ```toml
 [dependencies]
-cirrus = "0.8.0"
+cirrus = "0.9.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -124,7 +124,7 @@ clobbering a token a concurrent task just refreshed.
 The client sends every token as a bearer token and signs no DPoP proofs, so `build()` refuses a session built with a DPoP key (`.dpop(key)` on a flow builder) with `CirrusError::InvalidInput { field: "auth", .. }`.
 
 The flows live in the [`cirrus-auth`](../cirrus-auth/) sub-crate and are
-re-exported as `cirrus::auth::*` — `cirrus = "0.8.0"` alone is enough; you
+re-exported as `cirrus::auth::*` — `cirrus = "0.9.0"` alone is enough; you
 don't need to add `cirrus-auth` to your `Cargo.toml`. Auth errors come
 back as `CirrusError::Auth(cirrus_auth::AuthError)`, so `?` works at the
 boundary between auth and REST without extra plumbing.
@@ -287,7 +287,7 @@ table:
 
 ```toml
 [dependencies]
-cirrus = { version = "0.8.0", default-features = false, features = ["native-tls"] }
+cirrus = { version = "0.9.0", default-features = false, features = ["native-tls"] }
 ```
 
 The features forward to reqwest and unify across the build like reqwest's own,
