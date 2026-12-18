@@ -238,7 +238,9 @@ pub trait AuthSession: Send + Sync {
     }
 
     /// The key this session's access tokens are bound to, or `None` when
-    /// they are plain bearer tokens.
+    /// they are plain bearer tokens. The key is a clone that shares the
+    /// session's key and nonce, so a nonce the session's mint records is
+    /// the one the next proof from it carries.
     ///
     /// With `Some`, the token [`access_token`](Self::access_token) returns
     /// is DPoP-bound (RFC 9449): a client sends it as
@@ -268,7 +270,7 @@ pub trait AuthSession: Send + Sync {
     // and `rest.dpop.token-endpoint-nonce`) a REST proof without a nonce
     // got `401 INVALID_AUTH_HEADER` with no `DPoP-Nonce` header, and the
     // token endpoint's nonce for the key was accepted.
-    fn dpop(&self) -> Option<&DpopKey> {
+    fn dpop(&self) -> Option<DpopKey> {
         None
     }
 }

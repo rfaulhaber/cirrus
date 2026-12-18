@@ -2323,7 +2323,7 @@ mod tests {
         let auth = flow.refresh_auth(&session).unwrap().build().unwrap();
 
         assert_eq!(
-            auth.dpop().map(DpopKey::thumbprint),
+            auth.dpop().as_ref().map(DpopKey::thumbprint),
             Some(TEST_EC_THUMBPRINT)
         );
     }

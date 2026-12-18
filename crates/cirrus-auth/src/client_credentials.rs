@@ -216,8 +216,8 @@ impl AuthSession for ClientCredentialsAuth {
             .invalidate_if_matches("client-credentials", stale_token);
     }
 
-    fn dpop(&self) -> Option<&DpopKey> {
-        self.dpop.as_ref()
+    fn dpop(&self) -> Option<DpopKey> {
+        self.dpop.clone()
     }
 }
 
@@ -1007,8 +1007,14 @@ mod tests {
 
         assert_eq!(&*auth.access_token().await.unwrap(), "00DXX!ACCESS");
         assert_eq!(
-            auth.dpop().map(DpopKey::thumbprint),
+            auth.dpop().as_ref().map(DpopKey::thumbprint),
             Some(TEST_EC_THUMBPRINT)
+        );
+        // The reported key is a clone, so it holds the nonce the mint
+        // recorded.
+        assert_eq!(
+            auth.dpop().and_then(|key| key.nonce()).as_deref(),
+            Some("n1")
         );
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len(), 2);

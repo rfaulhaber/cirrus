@@ -55,7 +55,7 @@ pub trait AuthSession: Send + Sync {
     async fn access_token(&self) -> AuthResult<Cow<'_, str>>;
     fn instance_url(&self) -> &str;
     async fn invalidate(&self, stale_token: &str) { /* default no-op */ }
-    fn dpop(&self) -> Option<&DpopKey> { None }
+    fn dpop(&self) -> Option<DpopKey> { None }
 }
 ```
 
