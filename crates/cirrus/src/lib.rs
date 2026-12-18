@@ -102,7 +102,10 @@ pub use handlers::metadata::{DeployResultDetails, DeployResultInnerDetails, RunT
 pub use handlers::query::QueryOptions;
 pub use handlers::sobjects::{BlobUploadSpec, UpsertOptions};
 pub use handlers::tooling::{
-    ApexCompileProblem, ApexCompileResult, ApexCompileResults, ApexCompileStatus,
+    ApexAccessor, ApexAnnotation, ApexAnnotationParameter, ApexCompileProblem, ApexCompileResult,
+    ApexCompileResults, ApexCompileStatus, ApexField, ApexMethod, ApexMethodParameter,
+    ApexProperty, ApexSymbolCategory, ApexSymbols, ApexSymbolsRequest, ApexTypeKind,
+    ApexTypeReference, ApexTypeStub,
 };
 pub use pagination::Records;
 pub use response::LimitInfo;
