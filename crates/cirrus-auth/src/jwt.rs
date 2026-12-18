@@ -68,11 +68,12 @@
 
 use crate::AuthSession;
 use crate::assertion::{bearer_assertion, private_key_from_pem, private_key_from_pem_file};
+use crate::dpop::DpopKey;
 use crate::error::{AuthError, AuthResult};
 use crate::mint::{CachedToken, MintState};
 use crate::token_endpoint::{
     ClientAuth, GrantReplay, HttpClientConfig, check_instance_url, exchange, normalize_url,
-    require_secure_login_url,
+    require_dpop_token_type, require_secure_login_url,
 };
 use async_trait::async_trait;
 use camino::Utf8PathBuf;
@@ -101,6 +102,7 @@ pub struct JwtAuth {
     login_url: String,
     instance_url: String,
     token_ttl: Duration,
+    dpop: Option<DpopKey>,
     http: reqwest::Client,
     state: RwLock<MintState>,
 }
@@ -113,6 +115,7 @@ impl std::fmt::Debug for JwtAuth {
             .field("login_url", &self.login_url)
             .field("instance_url", &self.instance_url)
             .field("token_ttl", &self.token_ttl)
+            .field("dpop", &self.dpop)
             .finish_non_exhaustive()
     }
 }
@@ -173,8 +176,10 @@ impl JwtAuth {
             &body,
             ClientAuth::Form,
             GrantReplay::Safe,
+            self.dpop.as_ref(),
         )
         .await?;
+        require_dpop_token_type(&token, self.dpop.as_ref())?;
         check_instance_url(&self.instance_url, &token)?;
 
         Ok(CachedToken::from_response(token, self.token_ttl))
@@ -216,6 +221,10 @@ impl AuthSession for JwtAuth {
             .await
             .invalidate_if_matches("jwt-bearer", stale_token);
     }
+
+    fn dpop(&self) -> Option<DpopKey> {
+        self.dpop.clone()
+    }
 }
 
 /// Builder for [`JwtAuth`].
@@ -227,6 +236,7 @@ pub struct JwtAuthBuilder {
     login_url: Option<String>,
     instance_url: Option<String>,
     token_ttl: Option<Duration>,
+    dpop: Option<DpopKey>,
     http: HttpClientConfig,
 }
 
@@ -240,6 +250,7 @@ impl std::fmt::Debug for JwtAuthBuilder {
             .field("login_url", &self.login_url)
             .field("instance_url", &self.instance_url)
             .field("token_ttl", &self.token_ttl)
+            .field("dpop", &self.dpop)
             .finish_non_exhaustive()
     }
 }
@@ -343,6 +354,25 @@ impl JwtAuthBuilder {
         self
     }
 
+    /// Binds the access tokens this flow mints to `key` (DPoP, RFC 9449),
+    /// as a "Require DPoP" app demands.
+    ///
+    /// Every token request then carries a proof signed by the key, and a
+    /// token the endpoint issues without `token_type: DPoP` fails the mint
+    /// with [`AuthError::TokenTypeMismatch`]. The session reports the key
+    /// through [`AuthSession::dpop`] so clients can sign their requests
+    /// with it.
+    ///
+    /// Use one key per app and user, loaded the same way in every process
+    /// that serves them. In testing, Salesforce kept one JWT Bearer
+    /// session per user and bound it to the key of the latest grant, so a
+    /// process with a different key took the session from the others on
+    /// every mint.
+    pub fn dpop(mut self, key: DpopKey) -> Self {
+        self.dpop = Some(key);
+        self
+    }
+
     /// Supplies a pre-configured `reqwest::Client` for the token-exchange
     /// requests. Useful for sharing a connection pool across multiple SDK
     /// clients.
@@ -419,6 +449,7 @@ impl JwtAuthBuilder {
             login_url,
             instance_url,
             token_ttl,
+            dpop: self.dpop,
             http,
             state: RwLock::new(MintState::default()),
         })
@@ -430,7 +461,11 @@ impl JwtAuthBuilder {
 mod tests {
     use super::*;
     use crate::assertion::ASSERTION_VALIDITY_SECS;
-    use crate::test_support::decode_jwt_segment;
+    use crate::dpop::DPOP_HEADER;
+    use crate::test_support::{
+        TEST_EC_PEM, TEST_EC_THUMBPRINT, assert_no_key_material, decode_jwt_segment, dpop_key,
+        mount_challenge_then_dpop_token, proof_claims, token_answer,
+    };
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -918,6 +953,118 @@ mod tests {
             exp <= now + ASSERTION_VALIDITY_SECS,
             "exp exceeds the SDK's validity window: exp={exp} now={now}"
         );
+    }
+
+    #[tokio::test]
+    async fn jwt_with_dpop_mints_a_bound_token() {
+        let server = MockServer::start().await;
+        mount_challenge_then_dpop_token(&server).await;
+        let auth = builder_with_required_fields()
+            .login_url(server.uri())
+            .dpop(dpop_key())
+            .build()
+            .unwrap();
+
+        assert_eq!(&*auth.access_token().await.unwrap(), "00DXX!ACCESS");
+        assert_eq!(
+            auth.dpop().as_ref().map(DpopKey::thumbprint),
+            Some(TEST_EC_THUMBPRINT)
+        );
+        // The reported key is a clone, so it holds the nonce the mint
+        // recorded.
+        assert_eq!(
+            auth.dpop().and_then(|key| key.nonce()).as_deref(),
+            Some("n1")
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(proof_claims(&requests[0]).get("nonce"), None);
+        assert_eq!(proof_claims(&requests[1])["nonce"], "n1");
+
+        assert_eq!(&*auth.access_token().await.unwrap(), "00DXX!ACCESS");
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn jwt_without_dpop_reports_none_and_sends_no_header() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/services/oauth2/token"))
+            .respond_with(token_answer("Bearer"))
+            .mount(&server)
+            .await;
+        let auth = builder_with_required_fields()
+            .login_url(server.uri())
+            .build()
+            .unwrap();
+
+        assert!(auth.dpop().is_none());
+        assert_eq!(&*auth.access_token().await.unwrap(), "00DXX!ACCESS");
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].headers.get(DPOP_HEADER).is_none());
+    }
+
+    #[tokio::test]
+    async fn invalidate_then_mint_sends_the_cached_nonce() {
+        let server = MockServer::start().await;
+        mount_challenge_then_dpop_token(&server).await;
+        let auth = builder_with_required_fields()
+            .login_url(server.uri())
+            .dpop(dpop_key())
+            .build()
+            .unwrap();
+
+        let token = auth.access_token().await.unwrap().into_owned();
+        auth.invalidate(&token).await;
+        auth.access_token().await.unwrap();
+
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 3, "the re-mint needs no challenge");
+        assert_eq!(proof_claims(&requests[2])["nonce"], "n1");
+    }
+
+    #[tokio::test]
+    async fn jwt_with_dpop_refuses_a_bearer_token_type() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/services/oauth2/token"))
+            .respond_with(token_answer("Bearer"))
+            .mount(&server)
+            .await;
+        let auth = builder_with_required_fields()
+            .login_url(server.uri())
+            .dpop(dpop_key())
+            .build()
+            .unwrap();
+
+        // The refused token is not cached, so the second call asks again.
+        for _ in 0..2 {
+            let err = auth.access_token().await.unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    AuthError::TokenTypeMismatch {
+                        expected: "DPoP",
+                        returned: Some(ref returned),
+                    } if returned == "Bearer"
+                ),
+                "{err:?}"
+            );
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[test]
+    fn debug_of_a_dpop_flow_prints_no_key_material() {
+        let builder = builder_with_required_fields().dpop(dpop_key());
+        let builder_debug = format!("{builder:?}");
+        let auth_debug = format!("{:?}", builder.build().unwrap());
+        for debug in [builder_debug, auth_debug] {
+            assert!(debug.contains(TEST_EC_THUMBPRINT), "{debug}");
+            assert_no_key_material(&debug, TEST_EC_PEM);
+            assert_no_key_material(&debug, TEST_PEM);
+        }
     }
 
     /// Base64url-decodes one dot-separated JWT segment into JSON.

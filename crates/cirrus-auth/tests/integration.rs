@@ -20,9 +20,11 @@
 //! cargo test -p cirrus-auth --test integration -- --ignored --test-threads=1
 //! ```
 //!
-//! Sequential (`-j 1`) is unnecessary here — these tests
-//! are read-only and don't mutate org state — but keeping it matches
-//! the workspace convention.
+//! Sequential (`-j 1`) is required for the `dpop` module: its tests revoke
+//! the user's token for the DPoP app, so a test that overlaps another can
+//! have its token revoked mid-run. The other modules are read-only and
+//! don't mutate org state, but run them sequentially too, per the
+//! workspace convention.
 //!
 //! These tests share the **same environment variables** as the
 //! `cirrus` crate's integration tests; see `tests/integration/common.rs`
@@ -39,6 +41,11 @@
 //! - `jwt` — full JWT bearer flow exercise: mint a token, verify it
 //!   maps to the configured user via `/services/oauth2/userinfo`, and
 //!   verify the cache returns the same token across consecutive calls.
+//! - `dpop` — the JWT bearer flow against a separate app with "Require
+//!   DPoP" turned on: mint a token bound to a P-256 key, then revoke it
+//!   with a proof. Skips when none of the three `CIRRUS_INTEGRATION_DPOP_*`
+//!   variables is set and fails the run when only some are; run it alone
+//!   with `-E 'test(dpop)'`.
 //!
 //! Refresh, Client Credentials, and Token Exchange flows are **not**
 //! covered here — each requires bespoke connected-app setup that the
@@ -53,3 +60,6 @@ mod smoke;
 
 #[path = "integration/jwt.rs"]
 mod jwt;
+
+#[path = "integration/dpop.rs"]
+mod dpop;

@@ -92,6 +92,12 @@ mod tests {
         assert_eq!(auth.instance_url(), "https://example.my.salesforce.com");
     }
 
+    #[test]
+    fn static_token_has_no_dpop_key() {
+        let auth = StaticTokenAuth::new("tok", "https://example.my.salesforce.com");
+        assert!(auth.dpop().is_none());
+    }
+
     #[tokio::test]
     async fn strips_every_trailing_slash_from_instance_url() {
         let auth = StaticTokenAuth::new("tok", "https://example.my.salesforce.com//");

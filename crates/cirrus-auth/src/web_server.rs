@@ -67,6 +67,15 @@
 //! on that builder before `build` whenever the refresh token is persisted;
 //! the [`refresh`](crate::refresh) module docs explain why.
 //!
+//! ## DPoP
+//!
+//! An app with "Require DPoP" binds every token to a client-held key.
+//! Give [`WebServerFlowBuilder::dpop`] that [`DpopKey`] and the flow sends
+//! its thumbprint as `dpop_jkt`, signs the code exchange with a proof, and
+//! hands the key to the [`RefreshTokenAuth`] that
+//! [`WebServerFlow::refresh_auth`] builds. Such a flow should use the
+//! org's My Domain login URL; see [`WebServerFlow::revoke`].
+//!
 //! ## The consumer secret
 //!
 //! Two connected-app settings decide whether `client_secret` must
@@ -111,11 +120,12 @@ use crate::assertion::{
     CLIENT_ASSERTION_TYPE_JWT_BEARER, check_client_authentication, client_assertion,
     private_key_from_pem, private_key_from_pem_file,
 };
+use crate::dpop::DpopKey;
 use crate::error::{AuthError, AuthResult};
 use crate::refresh::{RefreshTokenAuth, RefreshTokenAuthBuilder};
 use crate::token_endpoint::{
-    ClientAuth, GrantReplay, HttpClientConfig, exchange, normalize_url, require_secure_login_url,
-    revoke_token,
+    ClientAuth, GrantReplay, HttpClientConfig, exchange, normalize_url, require_dpop_token_type,
+    require_secure_login_url, revoke_at,
 };
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -160,6 +170,7 @@ pub struct WebServerFlow {
     scopes: Vec<String>,
     prompt: Option<String>,
     login_hint: Option<String>,
+    dpop: Option<DpopKey>,
     http: reqwest::Client,
 }
 
@@ -183,6 +194,7 @@ impl std::fmt::Debug for WebServerFlow {
                 "login_hint",
                 &self.login_hint.as_ref().map(|_| "[redacted]"),
             )
+            .field("dpop", &self.dpop)
             .finish_non_exhaustive()
     }
 }
@@ -216,6 +228,10 @@ impl WebServerFlow {
     /// is sent in the URL, kept in the returned [`PendingExchange`], and
     /// handed back on [`CompletedSession::nonce`] so the caller can check
     /// the ID token's claim against it.
+    ///
+    /// A flow with a [`dpop`](WebServerFlowBuilder::dpop) key adds the
+    /// key's thumbprint as `dpop_jkt`, which asks the server to bind the
+    /// authorization code to the key (RFC 9449 §10).
     pub fn start_with(&self, options: &AuthorizeOptions) -> AuthResult<(String, PendingExchange)> {
         let code_verifier = random_b64url(VERIFIER_BYTES)?;
         let state = random_b64url(STATE_BYTES)?;
@@ -236,6 +252,15 @@ impl WebServerFlow {
             q.append_pair("redirect_uri", &self.redirect_uri);
             q.append_pair("code_challenge", &code_challenge);
             q.append_pair("code_challenge_method", "S256");
+            // Wire-shape provenance: observed, not documented. In the
+            // 2026-12-17 live probe (`results-required-2026-12-17T22-32-15-051Z.json`,
+            // the `--web` run) the authorize endpoint accepted `dpop_jkt` and
+            // the code it issued exchanged under that key. Whether a code is
+            // refused under another key is untested; `fingerprint` keeps a
+            // pending from being completed under one regardless.
+            if let Some(key) = &self.dpop {
+                q.append_pair("dpop_jkt", key.thumbprint());
+            }
             q.append_pair("state", &state);
             if !self.scopes.is_empty() {
                 q.append_pair("scope", &self.scopes.join(" "));
@@ -275,13 +300,24 @@ impl WebServerFlow {
     }
 
     /// Digest of the configuration an authorization code is bound to:
-    /// consumer key, redirect URI and login URL. Each part is length-
-    /// prefixed so no choice of separator lets two configurations
-    /// collide, and the result is hashed so a persisted pending reveals
-    /// none of them.
+    /// consumer key, redirect URI and login URL, then the DPoP key's
+    /// thumbprint when the flow has one. Each part is length-prefixed so
+    /// no choice of separator lets two configurations collide, and the
+    /// result is hashed so a persisted pending reveals none of them.
+    ///
+    /// A flow without a key hashes exactly the first three parts, so the
+    /// digest recorded in a pending persisted by a keyless flow stays
+    /// valid.
     fn fingerprint(&self) -> String {
         let mut hasher = Sha256::new();
-        for part in [&self.consumer_key, &self.redirect_uri, &self.login_url] {
+        let parts = [
+            self.consumer_key.as_str(),
+            self.redirect_uri.as_str(),
+            self.login_url.as_str(),
+        ]
+        .into_iter()
+        .chain(self.dpop.as_ref().map(DpopKey::thumbprint));
+        for part in parts {
             hasher.update((part.len() as u64).to_le_bytes());
             hasher.update(part.as_bytes());
         }
@@ -301,9 +337,16 @@ impl WebServerFlow {
     /// [`AuthError::StateMismatch`] when `returned_state` does not match
     /// the state carried in `pending`, and with
     /// [`AuthError::FlowMismatch`] when `pending` was issued by a flow
-    /// with a different consumer key, redirect URI or login URL. Both
-    /// phases must run on the same configuration, though not on the same
-    /// flow value.
+    /// with a different consumer key, redirect URI, login URL or DPoP
+    /// key. Both phases must run on the same configuration, though not on
+    /// the same flow value.
+    ///
+    /// A flow with a [`dpop`](WebServerFlowBuilder::dpop) key signs the
+    /// exchange with a proof, and fails with
+    /// [`AuthError::TokenTypeMismatch`] when the token endpoint issues a
+    /// token that is not `DPoP`. The code is spent by then, so the user
+    /// starts over from [`start`](Self::start), and the tokens the server
+    /// issued are discarded unrevoked.
     pub async fn complete(
         &self,
         pending: PendingExchange,
@@ -369,8 +412,10 @@ impl WebServerFlow {
             &body,
             client_auth,
             GrantReplay::Never,
+            self.dpop.as_ref(),
         )
         .await?;
+        require_dpop_token_type(&token, self.dpop.as_ref())?;
         Ok(CompletedSession {
             access_token: token.access_token,
             refresh_token: token.refresh_token,
@@ -386,6 +431,34 @@ impl WebServerFlow {
         })
     }
 
+    /// Revokes a token this flow's login host issued: a
+    /// [`CompletedSession`]'s refresh token, which revokes its access
+    /// tokens with it, or an access token alone. Posts to
+    /// `{login_url}/services/oauth2/revoke` with this flow's HTTP client;
+    /// see [`revoke_token`](crate::revoke_token) for the wire contract. A
+    /// session that has become a [`RefreshTokenAuth`] is revoked through
+    /// [`RefreshTokenAuth::revoke`] instead, which knows the live,
+    /// possibly rotated, token.
+    ///
+    /// A flow given a [`dpop`](WebServerFlowBuilder::dpop) key signs the
+    /// request with a proof, as
+    /// [`revoke_bound_token`](crate::revoke_bound_token) does, which a
+    /// token bound to the key needs. In testing, the shared login host
+    /// answered a revoke that carried no proof with a redirect instead of
+    /// revoking, and the client follows none, so such a flow should use
+    /// the org's My Domain login URL as its `login_url`.
+    //
+    // Wire-shape provenance: observed, not documented. In the 2026-12-17
+    // live probe (`results-required-2026-12-17T22-32-15-051Z.json`,
+    // `revoke.login-url.no-proof`) a revoke without a proof at
+    // `login.salesforce.com` was answered `302` to the org's pod host
+    // and revoked nothing; a revoke at the My Domain with a proof and
+    // its nonce was a bodiless 200 (`revoke.my-domain.proof-nonce.0`).
+    // A proof sent to the login host was not tried.
+    pub async fn revoke(&self, token: &str) -> AuthResult<()> {
+        revoke_at(&self.http, &self.login_url, token, self.dpop.as_ref()).await
+    }
+
     /// Prepares a [`RefreshTokenAuth`] for the session this flow just
     /// completed, so the rest of the SDK can keep renewing it.
     ///
@@ -396,25 +469,15 @@ impl WebServerFlow {
     /// with it (see
     /// [`initial_access_token`](RefreshTokenAuthBuilder::initial_access_token)),
     /// so the first call reuses that token instead of spending a refresh
-    /// grant on it. Add [`on_rotation`](RefreshTokenAuthBuilder::on_rotation)
-    /// or a `token_ttl` before calling `build`.
+    /// grant on it. A flow with a [`dpop`](WebServerFlowBuilder::dpop)
+    /// key hands it on too, since the refresh token is bound to it. Add
+    /// [`on_rotation`](RefreshTokenAuthBuilder::on_rotation) or a
+    /// `token_ttl` before calling `build`.
     ///
     /// Fails with [`AuthError::MissingField`] naming `refresh_token` when
     /// the session has none: the connected app's scopes must include
     /// `refresh_token` and the user must have granted it.
     ///
-    /// Revokes a token this flow's login host issued: a
-    /// [`CompletedSession`]'s refresh token, which revokes its access
-    /// tokens with it, or an access token alone. Posts to
-    /// `{login_url}/services/oauth2/revoke` with this flow's HTTP client;
-    /// see [`revoke_token`] for the wire contract. A
-    /// session that has become a [`RefreshTokenAuth`] is revoked through
-    /// [`RefreshTokenAuth::revoke`] instead, which knows the live,
-    /// possibly rotated, token.
-    pub async fn revoke(&self, token: &str) -> AuthResult<()> {
-        revoke_token(&self.http, &self.login_url, token).await
-    }
-
     /// Whether the refresh grant itself needs the consumer secret is the
     /// app's "Require Secret for Refresh Token Flow" setting, which is
     /// separate from the web-server one; see the
@@ -436,6 +499,9 @@ impl WebServerFlow {
         }
         if let Some(key) = &self.client_assertion_key {
             builder = builder.client_assertion_key(key.clone());
+        }
+        if let Some(key) = &self.dpop {
+            builder = builder.dpop(key.clone());
         }
         Ok(builder)
     }
@@ -586,10 +652,12 @@ impl AuthorizeOptions {
 /// this case, because both values come from the same stored pending.
 ///
 /// Both phases must run on a flow with the same consumer key, redirect
-/// URI and login URL. An authorization code is bound to all three, so no
-/// other flow could redeem it; `complete` compares the digest recorded
-/// here and fails with [`AuthError::FlowMismatch`] before any request
-/// when they differ.
+/// URI and login URL, and the same DPoP key when there is one, whose
+/// thumbprint the authorization request carries as `dpop_jkt`. An
+/// authorization code is bound to the first three, so no other flow could
+/// redeem it; `complete` compares the digest recorded here, which covers
+/// the key too, and fails with [`AuthError::FlowMismatch`] before any
+/// request when they differ.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PendingExchange {
     code_verifier: String,
@@ -718,6 +786,7 @@ pub struct WebServerFlowBuilder {
     scopes: Vec<String>,
     prompt: Option<String>,
     login_hint: Option<String>,
+    dpop: Option<DpopKey>,
     http: HttpClientConfig,
 }
 
@@ -732,6 +801,7 @@ impl std::fmt::Debug for WebServerFlowBuilder {
             .field("scopes", &self.scopes)
             .field("prompt", &self.prompt)
             .field("login_hint", &self.login_hint.is_some())
+            .field("dpop", &self.dpop)
             .finish_non_exhaustive()
     }
 }
@@ -833,6 +903,27 @@ impl WebServerFlowBuilder {
         self
     }
 
+    /// Binds the tokens this flow obtains to `key` (DPoP, RFC 9449), as a
+    /// "Require DPoP" app demands.
+    ///
+    /// [`start`](WebServerFlow::start) then sends the key's thumbprint as
+    /// `dpop_jkt` (RFC 9449 §10), [`complete`](WebServerFlow::complete)
+    /// signs the code exchange with a proof, and a token the endpoint
+    /// issues without `token_type: DPoP` fails it with
+    /// [`AuthError::TokenTypeMismatch`].
+    /// [`refresh_auth`](WebServerFlow::refresh_auth) hands the key to the
+    /// refresh session, and [`revoke`](WebServerFlow::revoke) signs its
+    /// request with it; a DPoP flow should use the org's My Domain as its
+    /// `login_url`, which is where a revoke was observed to work.
+    ///
+    /// A [`PendingExchange`] records the key's thumbprint, so both phases
+    /// must load the same key: `complete` refuses a pending that another
+    /// key, or none, started with [`AuthError::FlowMismatch`].
+    pub fn dpop(mut self, key: DpopKey) -> Self {
+        self.dpop = Some(key);
+        self
+    }
+
     /// Supplies a pre-configured `reqwest::Client` for the token exchange.
     /// Useful for sharing a connection pool.
     ///
@@ -898,6 +989,7 @@ impl WebServerFlowBuilder {
             scopes: self.scopes,
             prompt: self.prompt,
             login_hint: self.login_hint,
+            dpop: self.dpop,
             http,
         })
     }
@@ -939,7 +1031,11 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 mod tests {
     use super::*;
     use crate::AuthSession;
-    use crate::test_support::decode_jwt_segment;
+    use crate::dpop::{DPOP_HEADER, DpopKey};
+    use crate::test_support::{
+        TEST_EC_PEM, TEST_EC_THUMBPRINT, assert_no_key_material, decode_jwt_segment, dpop_key,
+        mount_challenge_then_dpop_token, proof_claims, token_answer,
+    };
     use base64::engine::general_purpose::STANDARD;
     use std::sync::Arc;
     use wiremock::matchers::{body_string_contains, header, method, path};
@@ -2031,6 +2127,251 @@ mod tests {
                 *guard = body;
             }
             self.response.clone()
+        }
+    }
+
+    // The DPoP tests stub the answers a "Require DPoP" app gave the live
+    // probe (`results-required-2026-12-17T22-32-15-051Z.json`, the `--web`
+    // run): a code exchange whose proof carries no nonce is challenged, and
+    // the retry with the nonce and the same code issues a DPoP-bound token.
+
+    /// The fingerprint a flow without a DPoP key records for the fixture
+    /// configuration, so a pending persisted by such a flow keeps
+    /// completing. Changing the digest of a keyless flow orphans every
+    /// pending exchange in flight.
+    const KEYLESS_FINGERPRINT: &str = "2H6jRNMyRYjGMDQAMvW49DMvoJj7gzm33B8u1nZFnq0";
+
+    #[test]
+    fn start_with_dpop_adds_dpop_jkt() {
+        let key = dpop_key();
+        let flow = flow_with_required_fields()
+            .dpop(key.clone())
+            .build()
+            .unwrap();
+        let (url, _) = flow.start().unwrap();
+        let parsed = url::Url::parse(&url).unwrap();
+        let q: std::collections::HashMap<_, _> = parsed.query_pairs().collect();
+        assert_eq!(
+            q.get("dpop_jkt").map(|s| s.as_ref()),
+            Some(key.thumbprint())
+        );
+
+        let (url, _) = flow_with_required_fields()
+            .build()
+            .unwrap()
+            .start()
+            .unwrap();
+        assert!(!url.contains("dpop_jkt"), "{url}");
+    }
+
+    #[test]
+    fn fingerprint_is_unchanged_without_a_key() {
+        let flow = flow_with_required_fields()
+            .login_url("https://login.salesforce.com")
+            .build()
+            .unwrap();
+        assert_eq!(flow.fingerprint(), KEYLESS_FINGERPRINT);
+
+        let (_, pending) = flow.start().unwrap();
+        let persisted = serde_json::to_value(&pending).unwrap();
+        assert_eq!(persisted["flow"], KEYLESS_FINGERPRINT);
+    }
+
+    #[tokio::test]
+    async fn pending_from_another_key_is_a_flow_mismatch() {
+        // The code is bound to the key through `dpop_jkt`, so a pending
+        // completed under another key, or under none, can only fail
+        // remotely. No mock is mounted; the recorded requests show none
+        // was sent.
+        let server = MockServer::start().await;
+        let keyed = |pem: &[u8]| {
+            flow_with_required_fields()
+                .login_url(server.uri())
+                .dpop(DpopKey::from_pem_bytes(pem).unwrap())
+                .build()
+                .unwrap()
+        };
+        let keyless = || {
+            flow_with_required_fields()
+                .login_url(server.uri())
+                .build()
+                .unwrap()
+        };
+        for (started_on, completed_on) in [
+            (keyed(TEST_EC_PEM), keyed(TEST_PEM)),
+            (keyed(TEST_EC_PEM), keyless()),
+            (keyless(), keyed(TEST_EC_PEM)),
+        ] {
+            let (_, pending) = started_on.start().unwrap();
+            let state = pending.state().to_string();
+
+            let err = completed_on
+                .complete(pending, "c", &state)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, AuthError::FlowMismatch), "{err:?}");
+        }
+        assert!(
+            server
+                .received_requests()
+                .await
+                .is_some_and(|r| r.is_empty()),
+            "the code was posted despite the mismatch"
+        );
+    }
+
+    #[tokio::test]
+    async fn complete_with_dpop_answers_the_challenge_with_the_same_code() {
+        let server = MockServer::start().await;
+        mount_challenge_then_dpop_token(&server).await;
+        let flow = flow_with_required_fields()
+            .login_url(server.uri())
+            .dpop(dpop_key())
+            .build()
+            .unwrap();
+        let (_, pending) = flow.start().unwrap();
+        let state = pending.state().to_string();
+
+        let session = flow
+            .complete(pending, "auth-code-xyz", &state)
+            .await
+            .unwrap();
+
+        assert_eq!(session.access_token, "00DXX!ACCESS");
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        for request in &requests {
+            let body = String::from_utf8_lossy(&request.body);
+            assert_eq!(form_value(&body, "code").as_deref(), Some("auth-code-xyz"));
+        }
+        // The retry re-sends the exchange as it was, verifier included.
+        assert_eq!(requests[0].body, requests[1].body);
+        assert_eq!(proof_claims(&requests[0]).get("nonce"), None);
+        assert_eq!(proof_claims(&requests[1])["nonce"], "n1");
+    }
+
+    #[tokio::test]
+    async fn complete_with_dpop_refuses_a_bearer_token_type() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/services/oauth2/token"))
+            .respond_with(token_answer("Bearer"))
+            .mount(&server)
+            .await;
+        let flow = flow_with_required_fields()
+            .login_url(server.uri())
+            .dpop(dpop_key())
+            .build()
+            .unwrap();
+        let (_, pending) = flow.start().unwrap();
+        let state = pending.state().to_string();
+
+        let err = flow.complete(pending, "c", &state).await.unwrap_err();
+
+        assert!(
+            matches!(
+                err,
+                AuthError::TokenTypeMismatch {
+                    expected: "DPoP",
+                    returned: Some(ref returned),
+                } if returned == "Bearer"
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn complete_without_dpop_sends_no_proof() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/services/oauth2/token"))
+            .respond_with(token_answer("Bearer"))
+            .mount(&server)
+            .await;
+        let flow = flow_with_required_fields()
+            .login_url(server.uri())
+            .build()
+            .unwrap();
+        let (_, pending) = flow.start().unwrap();
+        let state = pending.state().to_string();
+
+        flow.complete(pending, "c", &state).await.unwrap();
+
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].headers.get(DPOP_HEADER).is_none());
+    }
+
+    #[tokio::test]
+    async fn refresh_auth_carries_the_key() {
+        let server = MockServer::start().await;
+        let mut body = documented_token_response();
+        body["token_type"] = serde_json::Value::String("DPoP".into());
+        Mock::given(method("POST"))
+            .and(path("/services/oauth2/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&server)
+            .await;
+        let flow = flow_with_required_fields()
+            .login_url(server.uri())
+            .dpop(dpop_key())
+            .build()
+            .unwrap();
+        let (_, pending) = flow.start().unwrap();
+        let state = pending.state().to_string();
+        let session = flow.complete(pending, "c", &state).await.unwrap();
+
+        let auth = flow.refresh_auth(&session).unwrap().build().unwrap();
+
+        assert_eq!(
+            auth.dpop().as_ref().map(DpopKey::thumbprint),
+            Some(TEST_EC_THUMBPRINT)
+        );
+    }
+
+    #[tokio::test]
+    async fn revoke_with_dpop_sends_a_proof_to_the_login_url() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/services/oauth2/revoke"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let flow = flow_with_required_fields()
+            .login_url(server.uri())
+            .dpop(dpop_key())
+            .build()
+            .unwrap();
+
+        flow.revoke("5Aep861KIwKdekr...refresh").await.unwrap();
+
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        let claims = proof_claims(&requests[0]);
+        assert_eq!(claims["htm"], "POST");
+        assert_eq!(
+            claims["htu"],
+            format!("{}/services/oauth2/revoke", server.uri())
+        );
+        let body = String::from_utf8_lossy(&requests[0].body);
+        assert_eq!(
+            form_value(&body, "token").as_deref(),
+            Some("5Aep861KIwKdekr...refresh")
+        );
+    }
+
+    #[test]
+    fn debug_of_a_dpop_flow_prints_no_key_material() {
+        let builder = flow_with_required_fields()
+            .private_key_pem_bytes(TEST_PEM)
+            .unwrap()
+            .dpop(dpop_key());
+        let builder_debug = format!("{builder:?}");
+        let flow_debug = format!("{:?}", builder.build().unwrap());
+        for debug in [builder_debug, flow_debug] {
+            assert!(debug.contains(TEST_EC_THUMBPRINT), "{debug}");
+            assert_no_key_material(&debug, TEST_EC_PEM);
+            assert_no_key_material(&debug, TEST_PEM);
         }
     }
 }

@@ -90,16 +90,18 @@ pub enum AuthError {
 
     /// The [`PendingExchange`](crate::PendingExchange) handed to
     /// [`WebServerFlow::complete`](crate::WebServerFlow::complete) was
-    /// issued by a flow with a different consumer key, redirect URI or
-    /// login URL.
+    /// issued by a flow with a different consumer key, redirect URI,
+    /// login URL or DPoP key.
     ///
     /// An authorization code is bound to the client and redirect URI
     /// that requested it (RFC 6749 §4.1.3) and to the host that issued
-    /// it, so no other flow can redeem it. This is a configuration
-    /// problem, typically a sandbox authorization completed on a
-    /// production flow, and is caught before any request is sent.
+    /// it, so no other flow can redeem it; one requested with a
+    /// `dpop_jkt` is bound to that key as well (RFC 9449 §10). This is a
+    /// configuration problem, typically a sandbox authorization
+    /// completed on a production flow, and is caught before any request
+    /// is sent.
     #[error(
-        "OAuth callback was started by a flow with a different consumer key, redirect URI or login URL"
+        "OAuth callback was started by a flow with a different consumer key, redirect URI, login URL or DPoP key"
     )]
     FlowMismatch,
 
@@ -117,6 +119,22 @@ pub enum AuthError {
         configured: String,
         /// The `instance_url` the token response reported.
         returned: String,
+    },
+
+    /// A flow holding a [`DpopKey`](crate::DpopKey) was issued a token that
+    /// is not DPoP-bound.
+    ///
+    /// The token request carried a proof, but the endpoint answered with a
+    /// `token_type` other than `DPoP`, or with none. The token is not
+    /// bound to the key, so proofs would not authenticate it, and the
+    /// flow fails rather than fall back to sending it as a bearer token.
+    #[error("token endpoint issued {} where a DPoP-bound token was required", issued_token(.returned))]
+    TokenTypeMismatch {
+        /// The `token_type` the flow requires: `DPoP`.
+        expected: &'static str,
+        /// The `token_type` the endpoint returned, cut to 64 characters,
+        /// or `None` when the response carried none.
+        returned: Option<String>,
     },
 
     /// The token endpoint answered non-2xx with a body that is not the
@@ -196,6 +214,25 @@ pub enum AuthError {
 }
 
 impl AuthError {
+    /// The [`TokenTypeMismatch`](Self::TokenTypeMismatch) for a token
+    /// response that carried `returned` as its `token_type`. The value is
+    /// server text that `Display` prints, so it is cut to
+    /// [`TOKEN_TYPE_CAP`] characters, an ellipsis included, before it is
+    /// stored.
+    pub(crate) fn token_type_mismatch(expected: &'static str, returned: Option<&str>) -> Self {
+        Self::TokenTypeMismatch {
+            expected,
+            returned: returned.map(|token_type| {
+                if token_type.chars().count() <= TOKEN_TYPE_CAP {
+                    return token_type.to_owned();
+                }
+                let mut capped: String = token_type.chars().take(TOKEN_TYPE_CAP - 3).collect();
+                capped.push_str("...");
+                capped
+            }),
+        }
+    }
+
     /// Whether a later attempt could clear this failure: a transport
     /// error other than a request that could not be built, or a 429 or
     /// 5xx from the token endpoint, whether its body was read or was
@@ -246,6 +283,10 @@ impl AuthError {
                 configured: configured.clone(),
                 returned: returned.clone(),
             },
+            Self::TokenTypeMismatch { expected, returned } => Self::TokenTypeMismatch {
+                expected,
+                returned: returned.clone(),
+            },
             Self::UnexpectedResponse { status } => Self::UnexpectedResponse { status: *status },
             Self::ResponseTooLarge { status, limit } => Self::ResponseTooLarge {
                 status: *status,
@@ -260,6 +301,22 @@ impl AuthError {
             Self::Serialization(e) => Self::Other(format!("serialization error: {e}")),
             Self::Url(e) => Self::Url(*e),
         }
+    }
+}
+
+/// Longest `token_type` kept on an [`AuthError::TokenTypeMismatch`], in
+/// characters. A real one is a word; a longer value is not a token type,
+/// and the error is printed by loggers.
+const TOKEN_TYPE_CAP: usize = 64;
+
+/// `a "Bearer" token`, or `a token without a token_type` when the
+/// endpoint sent none, for the mismatch variant's `Display`. The value is
+/// server text, so it is printed with `Debug` quoting, which escapes
+/// control characters.
+fn issued_token(token_type: &Option<String>) -> String {
+    match token_type {
+        Some(token_type) => format!("a {token_type:?} token"),
+        None => "a token without a token_type".to_owned(),
     }
 }
 
@@ -359,6 +416,65 @@ mod tests {
             .is_transient()
         );
         assert!(!AuthError::Other("token mint task panicked".into()).is_transient());
+    }
+
+    #[test]
+    fn token_type_mismatch_names_what_the_endpoint_issued() {
+        let bearer = AuthError::token_type_mismatch("DPoP", Some("Bearer"));
+        assert_eq!(
+            bearer.to_string(),
+            "token endpoint issued a \"Bearer\" token where a DPoP-bound token was required"
+        );
+        let missing = AuthError::token_type_mismatch("DPoP", None);
+        assert_eq!(
+            missing.to_string(),
+            "token endpoint issued a token without a token_type where a DPoP-bound token was required"
+        );
+        assert!(!bearer.is_transient());
+        assert!(!missing.is_transient());
+    }
+
+    #[test]
+    fn token_type_mismatch_escapes_control_characters_in_the_issued_type() {
+        let err = AuthError::token_type_mismatch("DPoP", Some("Bear\ner\u{1b}[31m\"x"));
+        assert_eq!(
+            err.to_string(),
+            "token endpoint issued a \"Bear\\ner\\u{1b}[31m\\\"x\" token where a DPoP-bound token was required"
+        );
+    }
+
+    #[test]
+    fn token_type_mismatch_caps_server_text_at_64_characters() {
+        let at_the_cap = "é".repeat(64);
+        assert!(matches!(
+            AuthError::token_type_mismatch("DPoP", Some(&at_the_cap)),
+            AuthError::TokenTypeMismatch { returned: Some(ref returned), .. } if *returned == at_the_cap
+        ));
+        let AuthError::TokenTypeMismatch {
+            returned: Some(capped),
+            ..
+        } = AuthError::token_type_mismatch("DPoP", Some(&"é".repeat(65)))
+        else {
+            panic!("expected a mismatch carrying the type");
+        };
+        assert_eq!(capped.chars().count(), 64);
+        assert_eq!(capped, format!("{}...", "é".repeat(61)));
+    }
+
+    #[test]
+    fn token_type_mismatch_survives_the_waiter_clone() {
+        assert!(matches!(
+            AuthError::token_type_mismatch("DPoP", Some("Bearer")).clone_for_waiter(),
+            AuthError::TokenTypeMismatch { expected: "DPoP", returned: Some(ref returned) }
+                if returned == "Bearer"
+        ));
+        assert!(matches!(
+            AuthError::token_type_mismatch("DPoP", None).clone_for_waiter(),
+            AuthError::TokenTypeMismatch {
+                expected: "DPoP",
+                returned: None,
+            }
+        ));
     }
 
     #[test]

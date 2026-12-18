@@ -50,11 +50,12 @@
 //! margin fails transiently, and the bounded retry of the token request.
 
 use crate::AuthSession;
+use crate::dpop::DpopKey;
 use crate::error::{AuthError, AuthResult};
 use crate::mint::MintState;
 use crate::token_endpoint::{
     ClientAuth, GrantReplay, HttpClientConfig, check_instance_url, exchange, normalize_url,
-    require_secure_login_url,
+    require_dpop_token_type, require_secure_login_url,
 };
 use async_trait::async_trait;
 use std::borrow::Cow;
@@ -99,6 +100,7 @@ pub struct ClientCredentialsAuth {
     login_url: String,
     instance_url: String,
     token_ttl: Duration,
+    dpop: Option<DpopKey>,
     http: reqwest::Client,
     state: RwLock<MintState>,
 }
@@ -110,6 +112,7 @@ impl std::fmt::Debug for ClientCredentialsAuth {
             .field("login_url", &self.login_url)
             .field("instance_url", &self.instance_url)
             .field("token_ttl", &self.token_ttl)
+            .field("dpop", &self.dpop)
             .finish_non_exhaustive()
     }
 }
@@ -166,8 +169,10 @@ impl ClientCredentialsAuth {
             &body,
             client_auth,
             GrantReplay::Safe,
+            self.dpop.as_ref(),
         )
         .await?;
+        require_dpop_token_type(&token, self.dpop.as_ref())?;
         check_instance_url(&self.instance_url, &token)?;
 
         Ok(crate::mint::CachedToken::from_response(
@@ -210,6 +215,10 @@ impl AuthSession for ClientCredentialsAuth {
             .await
             .invalidate_if_matches("client-credentials", stale_token);
     }
+
+    fn dpop(&self) -> Option<DpopKey> {
+        self.dpop.clone()
+    }
 }
 
 /// Builder for [`ClientCredentialsAuth`].
@@ -220,6 +229,7 @@ pub struct ClientCredentialsAuthBuilder {
     login_url: Option<String>,
     instance_url: Option<String>,
     token_ttl: Option<Duration>,
+    dpop: Option<DpopKey>,
     http: HttpClientConfig,
 }
 
@@ -231,6 +241,7 @@ impl std::fmt::Debug for ClientCredentialsAuthBuilder {
             .field("login_url", &self.login_url)
             .field("instance_url", &self.instance_url)
             .field("token_ttl", &self.token_ttl)
+            .field("dpop", &self.dpop)
             .finish_non_exhaustive()
     }
 }
@@ -282,6 +293,23 @@ impl ClientCredentialsAuthBuilder {
     /// [`invalidate`](crate::AuthSession::invalidate) clears it.
     pub fn token_ttl(mut self, ttl: Duration) -> Self {
         self.token_ttl = Some(ttl);
+        self
+    }
+
+    /// Binds the access tokens this flow mints to `key` (DPoP, RFC 9449),
+    /// as a "Require DPoP" app demands.
+    ///
+    /// Every token request then carries a proof signed by the key, and a
+    /// token the endpoint issues without `token_type: DPoP` fails the mint
+    /// with [`AuthError::TokenTypeMismatch`]. The session reports the key
+    /// through [`AuthSession::dpop`] so clients can sign their requests
+    /// with it.
+    ///
+    /// Use one key per app and user, loaded the same way in every process
+    /// that mints for them: a process with another key may take the
+    /// session from the others, as it does for the JWT Bearer flow.
+    pub fn dpop(mut self, key: DpopKey) -> Self {
+        self.dpop = Some(key);
         self
     }
 
@@ -354,6 +382,7 @@ impl ClientCredentialsAuthBuilder {
             login_url,
             instance_url,
             token_ttl,
+            dpop: self.dpop,
             http,
             state: RwLock::new(MintState::default()),
         })
@@ -364,6 +393,11 @@ impl ClientCredentialsAuthBuilder {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+    use crate::dpop::DPOP_HEADER;
+    use crate::test_support::{
+        TEST_EC_PEM, TEST_EC_THUMBPRINT, assert_no_key_material, dpop_key,
+        mount_challenge_then_dpop_token, proof_claims, token_answer,
+    };
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
     use std::sync::Arc;
@@ -955,6 +989,133 @@ mod tests {
             matches!(err, AuthError::InstanceUrlMismatch { .. }),
             "{err:?}"
         );
+    }
+
+    fn basic_header() -> String {
+        format!("Basic {}", STANDARD.encode("consumer-key-123:top-secret"))
+    }
+
+    #[tokio::test]
+    async fn client_credentials_with_dpop_mints_a_bound_token() {
+        let server = MockServer::start().await;
+        mount_challenge_then_dpop_token(&server).await;
+        let auth = builder_with_required_fields()
+            .login_url(server.uri())
+            .dpop(dpop_key())
+            .build()
+            .unwrap();
+
+        assert_eq!(&*auth.access_token().await.unwrap(), "00DXX!ACCESS");
+        assert_eq!(
+            auth.dpop().as_ref().map(DpopKey::thumbprint),
+            Some(TEST_EC_THUMBPRINT)
+        );
+        // The reported key is a clone, so it holds the nonce the mint
+        // recorded.
+        assert_eq!(
+            auth.dpop().and_then(|key| key.nonce()).as_deref(),
+            Some("n1")
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(proof_claims(&requests[0]).get("nonce"), None);
+        assert_eq!(proof_claims(&requests[1])["nonce"], "n1");
+        for request in &requests {
+            assert_eq!(
+                request
+                    .headers
+                    .get("authorization")
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
+                basic_header()
+            );
+        }
+
+        assert_eq!(&*auth.access_token().await.unwrap(), "00DXX!ACCESS");
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn client_credentials_without_dpop_reports_none_and_sends_no_header() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/services/oauth2/token"))
+            .respond_with(token_answer("Bearer"))
+            .mount(&server)
+            .await;
+        let auth = builder_with_required_fields()
+            .login_url(server.uri())
+            .build()
+            .unwrap();
+
+        assert!(auth.dpop().is_none());
+        assert_eq!(&*auth.access_token().await.unwrap(), "00DXX!ACCESS");
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].headers.get(DPOP_HEADER).is_none());
+    }
+
+    #[tokio::test]
+    async fn invalidate_then_mint_sends_the_cached_nonce() {
+        let server = MockServer::start().await;
+        mount_challenge_then_dpop_token(&server).await;
+        let auth = builder_with_required_fields()
+            .login_url(server.uri())
+            .dpop(dpop_key())
+            .build()
+            .unwrap();
+
+        let token = auth.access_token().await.unwrap().into_owned();
+        auth.invalidate(&token).await;
+        auth.access_token().await.unwrap();
+
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 3, "the re-mint needs no challenge");
+        assert_eq!(proof_claims(&requests[2])["nonce"], "n1");
+    }
+
+    #[tokio::test]
+    async fn client_credentials_with_dpop_refuses_a_bearer_token_type() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/services/oauth2/token"))
+            .respond_with(token_answer("Bearer"))
+            .mount(&server)
+            .await;
+        let auth = builder_with_required_fields()
+            .login_url(server.uri())
+            .dpop(dpop_key())
+            .build()
+            .unwrap();
+
+        // The refused token is not cached, so the second call asks again.
+        for _ in 0..2 {
+            let err = auth.access_token().await.unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    AuthError::TokenTypeMismatch {
+                        expected: "DPoP",
+                        returned: Some(ref returned),
+                    } if returned == "Bearer"
+                ),
+                "{err:?}"
+            );
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[test]
+    fn debug_of_a_dpop_flow_prints_no_key_material() {
+        let builder = builder_with_required_fields().dpop(dpop_key());
+        let builder_debug = format!("{builder:?}");
+        let auth_debug = format!("{:?}", builder.build().unwrap());
+        for debug in [builder_debug, auth_debug] {
+            assert!(debug.contains(TEST_EC_THUMBPRINT), "{debug}");
+            assert_no_key_material(&debug, TEST_EC_PEM);
+            assert!(!debug.contains("top-secret"), "{debug}");
+        }
     }
 
     /// Counts invocations and returns a fixed response. Same shape as the

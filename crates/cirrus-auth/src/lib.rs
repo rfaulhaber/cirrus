@@ -47,6 +47,20 @@
 //! bounded body reader, [`transport::collect_body`], that every client
 //! reads responses through.
 //!
+//! ## DPoP
+//!
+//! An app with "Require DPoP" (RFC 9449) binds every access and refresh
+//! token to a key the client holds and refuses a token presented without
+//! a fresh proof signed by it. Load the key as a [`DpopKey`] and give it
+//! to a flow builder's `dpop` setter, which each of the five flows has:
+//! the flow then signs its token requests, answers the server's nonce
+//! challenge and fails with [`AuthError::TokenTypeMismatch`] on a token
+//! that comes back unbound. The session reports the key through
+//! [`AuthSession::dpop`] so a client can sign its own requests, and
+//! [`revoke_bound_token`] signs out a bound token. The [`dpop`] module
+//! covers the key formats and why every process serving one app and user
+//! must load the same key.
+//!
 //! ## Cargo features
 //!
 //! The TLS backend is chosen by feature, under reqwest's names: `rustls`
@@ -87,6 +101,7 @@ use std::sync::Arc;
 
 mod assertion;
 pub mod client_credentials;
+pub mod dpop;
 mod error;
 pub mod jwt;
 mod mint;
@@ -121,12 +136,13 @@ pub use async_trait::async_trait;
 pub use camino;
 
 pub use client_credentials::{ClientCredentialsAuth, ClientCredentialsAuthBuilder};
+pub use dpop::DpopKey;
 pub use error::{AuthError, AuthResult};
 pub use jwt::{JwtAuth, JwtAuthBuilder};
 pub use refresh::{RefreshTokenAuth, RefreshTokenAuthBuilder};
 pub use static_token::StaticTokenAuth;
 pub use token_endpoint::{
-    DEFAULT_TOKEN_CONNECT_TIMEOUT, DEFAULT_TOKEN_REQUEST_TIMEOUT, revoke_token,
+    DEFAULT_TOKEN_CONNECT_TIMEOUT, DEFAULT_TOKEN_REQUEST_TIMEOUT, revoke_bound_token, revoke_token,
     token_client_builder,
 };
 pub use token_exchange::{
@@ -219,6 +235,46 @@ pub trait AuthSession: Send + Sync {
         // warning on the default impl without requiring overriders to
         // bind a different name.
         let _ = stale_token;
+    }
+
+    /// The key this session's access tokens are bound to, or `None` when
+    /// they are plain bearer tokens. The key is a clone that shares the
+    /// session's key and nonce, so a nonce the session's mint records is
+    /// the one the next proof from it carries.
+    ///
+    /// With `Some`, the token [`access_token`](Self::access_token) returns
+    /// is expected to be DPoP-bound (RFC 9449): a client sends it as
+    /// `Authorization: DPoP <token>` together with a fresh proof from
+    /// [`DpopKey::proof`] on every request, and Salesforce refuses the
+    /// token without one. The exception is a [`RefreshTokenAuth`] seeded
+    /// through `initial_access_token` with a bearer token it is
+    /// upgrading: it hands that token out until its next refresh grant.
+    ///
+    /// Salesforce's resource servers did not issue a nonce in testing.
+    /// The nonce a proof carries is the one the token endpoint issued to
+    /// this key, and the key stores it. A client signs with
+    /// [`DpopKey::proof_and_nonce`] to learn which nonce each proof
+    /// carried. When a resource server answers `INVALID_AUTH_HEADER`, it
+    /// calls [`DpopKey::clear_nonce_if`] with the nonce the refused proof
+    /// carried, [`invalidate`](Self::invalidate)s the token and retries
+    /// once with the token the next `access_token` call returns, because
+    /// that mint learns the nonce again. The clear is conditional because
+    /// every clone of the key shares one slot: when many requests fail
+    /// together, one request's late clear would otherwise discard the
+    /// fresh nonce another's mint has just stored.
+    ///
+    /// The default is `None`. A custom session that holds DPoP-bound
+    /// tokens must override it, or its clients send those tokens as bearer
+    /// tokens.
+    //
+    // Wire-shape provenance: the resource server's behavior is observed,
+    // not documented. In the 2026-12-17 live probe
+    // (`results-required-2026-12-17T22-11-26-496Z.json`, `rest.dpop.no-nonce`
+    // and `rest.dpop.token-endpoint-nonce`) a REST proof without a nonce
+    // got `401 INVALID_AUTH_HEADER` with no `DPoP-Nonce` header, and the
+    // token endpoint's nonce for the key was accepted.
+    fn dpop(&self) -> Option<DpopKey> {
+        None
     }
 }
 

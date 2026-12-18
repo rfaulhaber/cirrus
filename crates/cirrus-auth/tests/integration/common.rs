@@ -20,6 +20,15 @@
 //!   - `CIRRUS_INTEGRATION_CONSUMER_KEY=...`
 //!   - `CIRRUS_INTEGRATION_PRIVATE_KEY_PATH=...`
 //!   - `CIRRUS_INTEGRATION_LOGIN_URL=...`
+//! - **DPoP mode**, for the `dpop` tests only — a separate app with
+//!   "Require DPoP" turned on, so the bearer paths above keep their own.
+//!   `USERNAME`, `LOGIN_URL` and the instance URL are shared with JWT
+//!   mode, plus all three of:
+//!   - `CIRRUS_INTEGRATION_DPOP_CONSUMER_KEY=...`
+//!   - `CIRRUS_INTEGRATION_DPOP_JWT_KEY_PATH=...` — the RSA key behind
+//!     the app's certificate
+//!   - `CIRRUS_INTEGRATION_DPOP_KEY_PATH=...` — the P-256 key that
+//!     signs DPoP proofs
 //!
 //! See `.env.example` at the repo root for the full template.
 //!
@@ -35,7 +44,7 @@
 
 #![allow(dead_code)] // helper functions used by sibling test modules
 
-use cirrus_auth::{JwtAuth, SharedAuth, StaticTokenAuth};
+use cirrus_auth::{DpopKey, JwtAuth, SharedAuth, StaticTokenAuth};
 use std::sync::{Arc, Once};
 
 pub(crate) const ENV_ENABLED: &str = "CIRRUS_INTEGRATION";
@@ -46,6 +55,9 @@ pub(crate) const ENV_CONSUMER_KEY: &str = "CIRRUS_INTEGRATION_CONSUMER_KEY";
 pub(crate) const ENV_PRIVATE_KEY_PATH: &str = "CIRRUS_INTEGRATION_PRIVATE_KEY_PATH";
 pub(crate) const ENV_LOGIN_URL: &str = "CIRRUS_INTEGRATION_LOGIN_URL";
 pub(crate) const ENV_FORCE: &str = "CIRRUS_INTEGRATION_FORCE";
+pub(crate) const ENV_DPOP_CONSUMER_KEY: &str = "CIRRUS_INTEGRATION_DPOP_CONSUMER_KEY";
+pub(crate) const ENV_DPOP_JWT_KEY_PATH: &str = "CIRRUS_INTEGRATION_DPOP_JWT_KEY_PATH";
+pub(crate) const ENV_DPOP_KEY_PATH: &str = "CIRRUS_INTEGRATION_DPOP_KEY_PATH";
 
 const SAFE_PARTITIONS: &[&str] = &[
     ".sandbox.my.salesforce.com",
@@ -257,6 +269,113 @@ pub async fn try_init_jwt_auth() -> Option<JwtAuth> {
         .build()
         .unwrap_or_else(|e| panic!("JwtAuth construction failed: {e}"));
     Some(auth)
+}
+
+/// Everything the DPoP tests need: the org, the user the JWT assertion
+/// names, the "Require DPoP" app and the two keys it uses.
+pub(crate) struct DpopConfig {
+    pub(crate) instance_url: String,
+    pub(crate) login_url: String,
+    pub(crate) username: String,
+    pub(crate) consumer_key: String,
+    pub(crate) jwt_key_path: String,
+    pub(crate) dpop_key_path: String,
+}
+
+impl DpopConfig {
+    /// A JWT bearer session for the DPoP app, binding its tokens to the
+    /// key at `dpop_key_path`.
+    ///
+    /// Every test must load that same key: in testing, Salesforce kept one
+    /// JWT bearer session per user and re-bound it to the key of the latest
+    /// grant, so a test with a key of its own would unbind the others'.
+    pub(crate) fn jwt_auth(&self) -> JwtAuth {
+        let key = DpopKey::from_pem_file(self.dpop_key_path.as_str()).unwrap_or_else(|e| {
+            panic!(
+                "failed to load the DPoP key at {ENV_DPOP_KEY_PATH} ({}): {e}. \
+                 Note that `~` is not expanded — give an absolute path.",
+                self.dpop_key_path,
+            )
+        });
+        JwtAuth::builder()
+            .consumer_key(self.consumer_key.clone())
+            .username(self.username.clone())
+            .login_url(self.login_url.clone())
+            .instance_url(self.instance_url.clone())
+            .private_key_pem_file(self.jwt_key_path.clone())
+            .unwrap_or_else(|e| {
+                panic!(
+                    "failed to load the private key at {ENV_DPOP_JWT_KEY_PATH} \
+                     ({}): {e}. Note that `~` is not expanded — give an \
+                     absolute path.",
+                    self.jwt_key_path,
+                )
+            })
+            .dpop(key)
+            .build()
+            .unwrap_or_else(|e| panic!("JwtAuth construction failed: {e}"))
+    }
+}
+
+/// Reads the DPoP block, or `None` when the harness is disabled or none
+/// of its variables is set.
+///
+/// A half-filled block fails the run for the reason [`jwt_config`]'s does,
+/// and so does a missing `USERNAME` or `LOGIN_URL`, which the DPoP app's
+/// JWT assertion needs as much as the bearer app's. Both URLs must be
+/// `https`, and the instance URL passes the same safe-partition guard as
+/// every other suite.
+pub(crate) fn dpop_config() -> Option<DpopConfig> {
+    let instance_url = try_instance_url()?;
+
+    let (consumer_key, jwt_key_path, dpop_key_path) = match (
+        env_var(ENV_DPOP_CONSUMER_KEY),
+        env_var(ENV_DPOP_JWT_KEY_PATH),
+        env_var(ENV_DPOP_KEY_PATH),
+    ) {
+        (Some(consumer_key), Some(jwt_key_path), Some(dpop_key_path)) => {
+            (consumer_key, jwt_key_path, dpop_key_path)
+        }
+        (None, None, None) => {
+            eprintln!(
+                "skipping: DPoP mode not configured (none of the CIRRUS_INTEGRATION_DPOP_* variables is set)"
+            );
+            return None;
+        }
+        (consumer_key, jwt_key_path, dpop_key_path) => panic!(
+            "DPoP mode is only partially configured — missing or blank: {}. \
+             All three of {ENV_DPOP_CONSUMER_KEY}, {ENV_DPOP_JWT_KEY_PATH} and \
+             {ENV_DPOP_KEY_PATH} are required. See .env.example.",
+            missing_names(&[
+                (ENV_DPOP_CONSUMER_KEY, consumer_key.is_none()),
+                (ENV_DPOP_JWT_KEY_PATH, jwt_key_path.is_none()),
+                (ENV_DPOP_KEY_PATH, dpop_key_path.is_none()),
+            ]),
+        ),
+    };
+
+    let (username, login_url) = match (env_var(ENV_USERNAME), env_var(ENV_LOGIN_URL)) {
+        (Some(username), Some(login_url)) => (username, login_url),
+        (username, login_url) => panic!(
+            "DPoP mode also needs {ENV_USERNAME} and {ENV_LOGIN_URL}, the user \
+             and authorization host its JWT assertion is minted for — missing or \
+             blank: {}. See .env.example.",
+            missing_names(&[
+                (ENV_USERNAME, username.is_none()),
+                (ENV_LOGIN_URL, login_url.is_none()),
+            ]),
+        ),
+    };
+    requires_https(ENV_LOGIN_URL, &login_url);
+
+    Some(DpopConfig {
+        instance_url,
+        login_url,
+        username,
+        consumer_key,
+        jwt_key_path,
+        dpop_key_path,
+    })
 }
 
 /// The username the JWT configuration mints for, when JWT mode is

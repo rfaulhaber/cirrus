@@ -189,7 +189,7 @@ fn invalid_private_key(reason: impl Into<String>) -> AuthError {
 }
 
 /// The label of the first `-----BEGIN label-----` line in `pem`.
-fn first_pem_label(pem: &[u8]) -> Option<&str> {
+pub(crate) fn first_pem_label(pem: &[u8]) -> Option<&str> {
     const BEGIN: &str = "-----BEGIN ";
     let text = std::str::from_utf8(pem).ok()?;
     let rest = &text[text.find(BEGIN)? + BEGIN.len()..];

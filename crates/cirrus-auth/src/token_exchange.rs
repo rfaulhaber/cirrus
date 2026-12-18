@@ -55,6 +55,15 @@
 //! `isSecretRequiredForTokenExchange` and the `OauthTokenExchangeHandler`
 //! type, is in the Metadata API guide.)
 //!
+//! ## DPoP
+//!
+//! An app with "Require DPoP" binds every token to a client-held key.
+//! Give [`TokenExchangeFlowBuilder::dpop`] that [`DpopKey`] and each
+//! exchange, like [`TokenExchangeFlow::revoke`], is signed with a proof.
+//! A [`TokenExchangeSession`] holds only the tokens, so the caller keeps
+//! the key for its API requests and for the [`crate::RefreshTokenAuth`]
+//! built from the session's refresh token.
+//!
 //! ## What you get back
 //!
 //! A [`TokenExchangeSession`] containing the Salesforce `access_token`,
@@ -67,10 +76,11 @@
 //! see the [`refresh`](crate::refresh) module docs. A token the exchange
 //! issued is revoked with [`TokenExchangeFlow::revoke`].
 
+use crate::dpop::DpopKey;
 use crate::error::{AuthError, AuthResult};
 use crate::token_endpoint::{
-    ClientAuth, GrantReplay, HttpClientConfig, exchange, normalize_url, require_secure_login_url,
-    revoke_token,
+    ClientAuth, GrantReplay, HttpClientConfig, exchange, normalize_url, require_dpop_token_type,
+    require_secure_login_url, revoke_at,
 };
 use std::time::Duration;
 
@@ -151,7 +161,8 @@ impl SubjectTokenType {
 ///
 /// Construct via [`TokenExchangeFlow::builder`], then call
 /// [`exchange`](Self::exchange) once per IdP-issued token. Cloning is
-/// cheap: the HTTP client inside is shared.
+/// cheap: the HTTP client inside is shared, and so are the DPoP key and
+/// the nonce the server last issued for it.
 #[derive(Clone)]
 pub struct TokenExchangeFlow {
     consumer_key: String,
@@ -160,6 +171,7 @@ pub struct TokenExchangeFlow {
     grant_type: TokenExchangeGrantType,
     scopes: Vec<String>,
     token_handler: Option<String>,
+    dpop: Option<DpopKey>,
     http: reqwest::Client,
 }
 
@@ -177,6 +189,7 @@ impl std::fmt::Debug for TokenExchangeFlow {
             .field("grant_type", &self.grant_type)
             .field("scopes", &self.scopes)
             .field("token_handler", &self.token_handler)
+            .field("dpop", &self.dpop)
             .finish_non_exhaustive()
     }
 }
@@ -191,9 +204,15 @@ impl TokenExchangeFlow {
     /// [`TokenExchangeSession`]'s refresh token, which revokes its access
     /// tokens with it, or an access token alone. Posts to
     /// `{login_url}/services/oauth2/revoke` with this flow's HTTP client;
-    /// see [`revoke_token`] for the wire contract.
+    /// see [`revoke_token`](crate::revoke_token) for the wire contract.
+    ///
+    /// A flow given a [`dpop`](TokenExchangeFlowBuilder::dpop) key signs
+    /// the request with a proof, as
+    /// [`revoke_bound_token`](crate::revoke_bound_token) does, which a
+    /// token bound to the key needs; see it for where such a revoke can be
+    /// sent.
     pub async fn revoke(&self, token: &str) -> AuthResult<()> {
-        revoke_token(&self.http, &self.login_url, token).await
+        revoke_at(&self.http, &self.login_url, token, self.dpop.as_ref()).await
     }
 
     /// Exchanges one IdP-issued token for a Salesforce session.
@@ -210,6 +229,14 @@ impl TokenExchangeFlow {
     /// such as a lost response or a 5xx is reported rather than retried,
     /// and only a connect failure is. Present a given IdP token once; its
     /// issuer may treat it as single-use.
+    ///
+    /// A flow with a [`dpop`](TokenExchangeFlowBuilder::dpop) key signs
+    /// the request with a proof. A `use_dpop_nonce` challenge is the one
+    /// answer that gets the request re-sent, once, with the nonce the
+    /// challenge carries. A token the endpoint issues without
+    /// `token_type: DPoP` fails with [`AuthError::TokenTypeMismatch`]; the
+    /// org has issued it by then and may treat the subject token as spent,
+    /// and the tokens it issued are discarded unrevoked.
     pub async fn exchange(
         &self,
         subject_token: &str,
@@ -242,14 +269,22 @@ impl TokenExchangeFlow {
             body.push(("token_handler", handler));
         }
 
+        // Wire-shape provenance: assumed, not observed. The 2026-12-17 live
+        // probe (`results-required-2026-12-17T22-32-15-051Z.json`) had the
+        // code exchange and the refresh grant challenged for a nonce and
+        // redeemed on the retry; token exchange was not exercised, so the
+        // nonce retry here rests on those two. It also assumes the
+        // challenged request did not consume the subject token.
         let token = exchange(
             &self.http,
             &self.login_url,
             &body,
             ClientAuth::Form,
             GrantReplay::Never,
+            self.dpop.as_ref(),
         )
         .await?;
+        require_dpop_token_type(&token, self.dpop.as_ref())?;
         Ok(TokenExchangeSession {
             access_token: token.access_token,
             refresh_token: token.refresh_token,
@@ -335,6 +370,7 @@ pub struct TokenExchangeFlowBuilder {
     grant_type: TokenExchangeGrantType,
     scopes: Vec<String>,
     token_handler: Option<String>,
+    dpop: Option<DpopKey>,
     http: HttpClientConfig,
 }
 
@@ -347,6 +383,7 @@ impl std::fmt::Debug for TokenExchangeFlowBuilder {
             .field("grant_type", &self.grant_type)
             .field("scopes", &self.scopes)
             .field("token_handler", &self.token_handler)
+            .field("dpop", &self.dpop)
             .finish_non_exhaustive()
     }
 }
@@ -409,6 +446,26 @@ impl TokenExchangeFlowBuilder {
         self
     }
 
+    /// Binds the tokens this flow obtains to `key` (DPoP, RFC 9449), as a
+    /// "Require DPoP" app demands.
+    ///
+    /// [`exchange`](TokenExchangeFlow::exchange) then signs each request
+    /// with a proof, and a token the endpoint issues without
+    /// `token_type: DPoP` fails it with [`AuthError::TokenTypeMismatch`].
+    /// [`revoke`](TokenExchangeFlow::revoke) signs its request with the key
+    /// too. A [`TokenExchangeSession`] carries no key, so the caller keeps
+    /// `key` to sign the session's API requests, and gives it to the
+    /// [`RefreshTokenAuthBuilder::dpop`](crate::RefreshTokenAuthBuilder::dpop)
+    /// of a session built from the refresh token.
+    ///
+    /// Clones of the flow share `key` and the nonce the server last issued
+    /// for it, so a clone's first request needs no challenge once any of
+    /// them has learned the nonce.
+    pub fn dpop(mut self, key: DpopKey) -> Self {
+        self.dpop = Some(key);
+        self
+    }
+
     /// Supplies a pre-configured `reqwest::Client` for the exchange.
     ///
     /// The client built by default applies connect and request timeouts,
@@ -462,6 +519,7 @@ impl TokenExchangeFlowBuilder {
             grant_type: self.grant_type,
             scopes: self.scopes,
             token_handler: self.token_handler,
+            dpop: self.dpop,
             http,
         })
     }
@@ -471,6 +529,11 @@ impl TokenExchangeFlowBuilder {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+    use crate::dpop::DPOP_HEADER;
+    use crate::test_support::{
+        TEST_EC_PEM, TEST_EC_THUMBPRINT, assert_no_key_material, dpop_key,
+        mount_challenge_then_dpop_token, proof_claims, token_answer,
+    };
     use std::sync::Arc;
     use wiremock::matchers::{body_string_contains, method, path};
     use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
@@ -916,6 +979,169 @@ mod tests {
                 *guard = body;
             }
             self.response.clone()
+        }
+    }
+
+    // The DPoP tests stub the answers a "Require DPoP" app gave the live
+    // probe for the grants it exercised
+    // (`results-required-2026-12-17T22-32-15-051Z.json`, the `--web` run): a
+    // request whose proof carries no nonce is challenged, and the retry with
+    // the nonce issues a DPoP-bound token. Token exchange was not
+    // exercised there.
+
+    #[tokio::test]
+    async fn exchange_with_dpop_sends_a_proof_and_answers_the_challenge() {
+        let server = MockServer::start().await;
+        mount_challenge_then_dpop_token(&server).await;
+        let flow = builder_with_required_fields()
+            .login_url(server.uri())
+            .dpop(dpop_key())
+            .build()
+            .unwrap();
+
+        let session = flow
+            .exchange("idp-issued-token-xyz", SubjectTokenType::AccessToken)
+            .await
+            .unwrap();
+
+        assert_eq!(session.access_token, "00DXX!ACCESS");
+        assert_eq!(session.instance_url, "https://my-org.my.salesforce.com");
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        // The challenge spent nothing, so the retry is the same exchange.
+        assert_eq!(requests[0].body, requests[1].body);
+        assert!(
+            String::from_utf8_lossy(&requests[0].body)
+                .contains("subject_token=idp-issued-token-xyz")
+        );
+        let htu = format!("{}/services/oauth2/token", server.uri());
+        for request in &requests {
+            let claims = proof_claims(request);
+            assert_eq!(claims["htm"], "POST");
+            assert_eq!(claims["htu"], htu);
+        }
+        assert_eq!(proof_claims(&requests[0]).get("nonce"), None);
+        assert_eq!(proof_claims(&requests[1])["nonce"], "n1");
+    }
+
+    #[tokio::test]
+    async fn exchange_with_dpop_refuses_a_bearer_token_type() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/services/oauth2/token"))
+            .respond_with(token_answer("Bearer"))
+            .mount(&server)
+            .await;
+        let flow = builder_with_required_fields()
+            .login_url(server.uri())
+            .dpop(dpop_key())
+            .build()
+            .unwrap();
+
+        let err = flow
+            .exchange("idp-issued-token-xyz", SubjectTokenType::AccessToken)
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(
+                err,
+                AuthError::TokenTypeMismatch {
+                    expected: "DPoP",
+                    returned: Some(ref returned),
+                } if returned == "Bearer"
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_clone_sends_the_nonce_the_original_learned() {
+        let server = MockServer::start().await;
+        mount_challenge_then_dpop_token(&server).await;
+        let flow = builder_with_required_fields()
+            .login_url(server.uri())
+            .dpop(dpop_key())
+            .build()
+            .unwrap();
+        flow.exchange("first-idp-token", SubjectTokenType::AccessToken)
+            .await
+            .unwrap();
+
+        flow.clone()
+            .exchange("second-idp-token", SubjectTokenType::Jwt)
+            .await
+            .unwrap();
+
+        // Two requests for the first exchange, one for the second: the
+        // clone's first proof already carries the nonce, so no challenge.
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(
+            String::from_utf8_lossy(&requests[2].body).contains("subject_token=second-idp-token")
+        );
+        assert_eq!(proof_claims(&requests[2])["nonce"], "n1");
+    }
+
+    #[tokio::test]
+    async fn exchange_without_dpop_sends_no_proof() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/services/oauth2/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(documented_token_response()))
+            .mount(&server)
+            .await;
+
+        builder_with_required_fields()
+            .login_url(server.uri())
+            .build()
+            .unwrap()
+            .exchange("idp-issued-token-xyz", SubjectTokenType::AccessToken)
+            .await
+            .unwrap();
+
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].headers.get(DPOP_HEADER).is_none());
+    }
+
+    #[tokio::test]
+    async fn revoke_with_dpop_sends_a_proof() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/services/oauth2/revoke"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let flow = builder_with_required_fields()
+            .login_url(server.uri())
+            .dpop(dpop_key())
+            .build()
+            .unwrap();
+
+        flow.revoke("5Aep861KIwKdekr...refresh").await.unwrap();
+
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        let claims = proof_claims(&requests[0]);
+        assert_eq!(claims["htm"], "POST");
+        assert_eq!(
+            claims["htu"],
+            format!("{}/services/oauth2/revoke", server.uri())
+        );
+        assert!(
+            String::from_utf8_lossy(&requests[0].body).contains("token=5Aep861KIwKdekr...refresh")
+        );
+    }
+
+    #[test]
+    fn debug_of_a_dpop_flow_prints_no_key_material() {
+        let builder = builder_with_required_fields().dpop(dpop_key());
+        let builder_debug = format!("{builder:?}");
+        let flow_debug = format!("{:?}", builder.build().unwrap());
+        for debug in [builder_debug, flow_debug] {
+            assert!(debug.contains(TEST_EC_THUMBPRINT), "{debug}");
+            assert_no_key_material(&debug, TEST_EC_PEM);
         }
     }
 }
