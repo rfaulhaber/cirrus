@@ -383,14 +383,16 @@ const PUBLIC_FORM_PARAMETERS: [&str; 6] = [
 const REDACTED: &str = "[redacted]";
 
 /// The [`AuthError::OAuth`] for a parsed error body: the description is
-/// scrubbed of the request's own form values and of the credentials a
-/// Basic header carried in place of form values, each half and the
-/// header's Base64 value alike, then capped before it is stored, so no
-/// later `Display` or `Debug` can leak what the request sent.
+/// scrubbed of the request's own form values, of the credentials a Basic
+/// header carried in place of form values, each half and the header's
+/// Base64 value alike, and of the DPoP `proof` the request carried, then
+/// capped before it is stored, so no later `Display` or `Debug` can leak
+/// what the request sent.
 fn oauth_error(
     response: OAuthErrorResponse,
     form: &[(&str, &str)],
     client_auth: ClientAuth<'_>,
+    proof: Option<&str>,
 ) -> AuthError {
     let encoded_pair;
     let header_values = match client_auth {
@@ -412,7 +414,13 @@ fn oauth_error(
     AuthError::OAuth {
         error: response.error,
         error_description: response.error_description.map(|description| {
-            scrub_description(description, form.iter().copied().chain(header_values))
+            scrub_description(
+                description,
+                form.iter()
+                    .copied()
+                    .chain(header_values)
+                    .chain(proof.map(|proof| (DPOP_HEADER, proof))),
+            )
         }),
     }
 }
@@ -547,6 +555,60 @@ pub(crate) fn is_use_dpop_nonce(status: u16, error: &str) -> bool {
     status == 400 && error == "use_dpop_nonce"
 }
 
+/// The nonce to re-send a challenged request with: the one the response
+/// `issued`, when that response is the `use_dpop_nonce` challenge and
+/// none has been answered yet (`answered`). `error` parses the response's
+/// body as an OAuth error and runs only when there is a nonce to retry
+/// with, since each caller reads its error body in its own shape.
+///
+/// A challenge that issued no nonce leaves nothing new to retry with, and
+/// a second one means the server is not satisfied by the nonce it handed
+/// over.
+fn challenge_retry_nonce(
+    issued: Option<String>,
+    answered: bool,
+    status: u16,
+    error: impl FnOnce() -> Option<OAuthErrorResponse>,
+) -> Option<String> {
+    if answered {
+        return None;
+    }
+    let nonce = issued?;
+    error()
+        .is_some_and(|err| is_use_dpop_nonce(status, &err.error))
+        .then_some(nonce)
+}
+
+/// Attaches the DPoP proof for one attempt at a request to a token or
+/// revoke endpoint and returns it with the request; `request` comes back
+/// untouched when `dpop`, the key and the URL the proof is bound to, is
+/// `None`. The proof is returned so the caller can scrub it from the
+/// error text it builds from a failed attempt.
+///
+/// `challenge_nonce` is the nonce [`challenge_retry_nonce`] returned: the
+/// proof then carries exactly it. Reading the key's slot instead would
+/// let another clone of the key empty or replace the nonce between the
+/// challenge and the re-send, so the re-send would be refused for a nonce
+/// the server had just issued. Without one the proof carries whatever the
+/// key holds.
+///
+/// The proof has no `ath` claim: neither endpoint is handed an access
+/// token as a presented credential.
+fn attach_proof(
+    request: reqwest::RequestBuilder,
+    dpop: Option<(&DpopKey, &reqwest::Url)>,
+    challenge_nonce: Option<&str>,
+) -> AuthResult<(reqwest::RequestBuilder, Option<String>)> {
+    let Some((key, url)) = dpop else {
+        return Ok((request, None));
+    };
+    let proof = match challenge_nonce {
+        Some(nonce) => key.proof_with_nonce(&reqwest::Method::POST, url, None, Some(nonce))?,
+        None => key.proof(&reqwest::Method::POST, url, None)?,
+    };
+    Ok((request.header(DPOP_HEADER, &proof), Some(proof)))
+}
+
 /// Retries after the first token request, and the pause before each.
 ///
 /// A mint therefore takes at most three request timeouts plus 750 ms. The
@@ -603,8 +665,10 @@ fn status_is_retryable(status: u16) -> bool {
 /// carries a nonce is re-sent once with it, for every grant and outside
 /// both `replay` and [`TOKEN_REQUEST_BACKOFF`]: the challenge consumes
 /// nothing, so the retry is neither a replay nor a transport retry, and
-/// the transport budget is as large after it as before. A second
-/// challenge, or one without a nonce, surfaces as [`AuthError::OAuth`].
+/// the transport budget is as large after it as before. The re-send is
+/// signed with the nonce the challenge carried, whatever the key holds by
+/// then. A second challenge, or one without a nonce, surfaces as
+/// [`AuthError::OAuth`].
 /// Every 2xx is returned as it came, `token_type` included: the caller
 /// adopts what the response made authoritative and then runs
 /// [`require_dpop_token_type`]. Without a key no proof is sent.
@@ -621,7 +685,8 @@ pub(super) async fn exchange(
     let proof_url = dpop.map(|_| reqwest::Url::parse(&url)).transpose()?;
     let mut attempt = 0usize;
     let mut nonce_retried = false;
-    let (status, content_type, bytes) = loop {
+    let mut challenge_nonce = None;
+    let (status, content_type, bytes, sent_proof) = loop {
         // `None` once the budget is spent: the attempt below is the last.
         let backoff = TOKEN_REQUEST_BACKOFF.get(attempt).copied();
         let request = http.post(&url).form(body);
@@ -632,15 +697,12 @@ pub(super) async fn exchange(
                 client_secret,
             } => request.basic_auth(client_id, Some(client_secret)),
         };
-        // A proof is single-use, so each attempt signs its own, with
-        // whatever nonce the key holds by then.
-        let request = match dpop.zip(proof_url.as_ref()) {
-            Some((key, proof_url)) => request.header(
-                DPOP_HEADER,
-                key.proof(&reqwest::Method::POST, proof_url, None)?,
-            ),
-            None => request,
-        };
+        // A proof is single-use, so each attempt signs its own.
+        let (request, sent_proof) = attach_proof(
+            request,
+            dpop.zip(proof_url.as_ref()),
+            challenge_nonce.take().as_deref(),
+        )?;
         let response = match (request.send().await, backoff) {
             (Ok(response), _) => response,
             (Err(e), Some(delay)) if transport_failure_is_retryable(&e, replay) => {
@@ -656,10 +718,7 @@ pub(super) async fn exchange(
             }
             (Err(e), _) => return Err(e.into()),
         };
-        let nonce_issued = match dpop {
-            Some(key) => key.observe_nonce_from(response.headers()),
-            None => false,
-        };
+        let issued = dpop.and_then(|key| key.observe_nonce_from(response.headers()));
         let status = response.status().as_u16();
         let content_type = response
             .headers()
@@ -729,24 +788,28 @@ pub(super) async fn exchange(
         // grants too. Token exchange was not exercised; it is assumed to
         // behave the same. Without a nonce in the answer there is nothing
         // new to retry with.
-        if nonce_issued
-            && !nonce_retried
-            && serde_json::from_slice::<OAuthErrorResponse>(&bytes)
-                .is_ok_and(|err| is_use_dpop_nonce(status, &err.error))
-        {
+        if let Some(nonce) = challenge_retry_nonce(issued, nonce_retried, status, || {
+            serde_json::from_slice(&bytes).ok()
+        }) {
             tracing::debug!(
                 target: "cirrus_auth::token_endpoint",
                 "token endpoint challenged for a DPoP nonce; retrying with it",
             );
             nonce_retried = true;
+            challenge_nonce = Some(nonce);
             continue;
         }
-        break (status, content_type, bytes);
+        break (status, content_type, bytes, sent_proof);
     };
 
     if !(200..300).contains(&status) {
         if let Ok(oauth_err) = serde_json::from_slice::<OAuthErrorResponse>(&bytes) {
-            return Err(oauth_error(oauth_err, body, client_auth));
+            return Err(oauth_error(
+                oauth_err,
+                body,
+                client_auth,
+                sent_proof.as_deref(),
+            ));
         }
         // A body outside the OAuth error shape came from an intermediary
         // (an HTML error page, a proxy), and those tend to echo the form
@@ -869,22 +932,16 @@ pub(crate) async fn revoke_at(
     let proof_url = dpop.map(|_| reqwest::Url::parse(&url)).transpose()?;
     let form = [("token", token)];
     let mut nonce_retried = false;
-    let (status, bytes) = loop {
+    let mut challenge_nonce = None;
+    let (status, bytes, sent_proof) = loop {
         let request = http.post(&url).form(&form);
-        // The token rides in the form, not as a presented credential, so
-        // the proof carries no access-token hash.
-        let request = match dpop.zip(proof_url.as_ref()) {
-            Some((key, proof_url)) => request.header(
-                DPOP_HEADER,
-                key.proof(&reqwest::Method::POST, proof_url, None)?,
-            ),
-            None => request,
-        };
+        let (request, sent_proof) = attach_proof(
+            request,
+            dpop.zip(proof_url.as_ref()),
+            challenge_nonce.take().as_deref(),
+        )?;
         let response = request.send().await?;
-        let nonce_issued = match dpop {
-            Some(key) => key.observe_nonce_from(response.headers()),
-            None => false,
-        };
+        let issued = dpop.and_then(|key| key.observe_nonce_from(response.headers()));
         let status = response.status().as_u16();
         if (200..300).contains(&status) {
             return Ok(());
@@ -896,21 +953,26 @@ pub(crate) async fn revoke_at(
             }
             Err(CollectBodyError::Transport(e)) => return Err(e.into()),
         };
-        if nonce_issued
-            && !nonce_retried
-            && revoke_error(&bytes).is_some_and(|err| is_use_dpop_nonce(status, &err.error))
+        if let Some(nonce) =
+            challenge_retry_nonce(issued, nonce_retried, status, || revoke_error(&bytes))
         {
             tracing::debug!(
                 target: "cirrus_auth::token_endpoint",
                 "revoke endpoint challenged for a DPoP nonce; retrying with it",
             );
             nonce_retried = true;
+            challenge_nonce = Some(nonce);
             continue;
         }
-        break (status, bytes);
+        break (status, bytes, sent_proof);
     };
     if let Some(oauth_err) = revoke_error(&bytes) {
-        return Err(oauth_error(oauth_err, &form, ClientAuth::Form));
+        return Err(oauth_error(
+            oauth_err,
+            &form,
+            ClientAuth::Form,
+            sent_proof.as_deref(),
+        ));
     }
     // Same rule as `exchange`: a body outside the OAuth error shape is an
     // intermediary's page and may echo the token it was sent.
@@ -1577,7 +1639,8 @@ mod tests {
 
     use crate::dpop::DPOP_NONCE_HEADER;
     use crate::test_support::{
-        dpop_key, nonce_challenge, nonce_challenge_body, proof_claims, token_answer,
+        decode_jwt_segment, dpop_key, nonce_challenge, nonce_challenge_body, proof_claims,
+        token_answer,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1624,6 +1687,20 @@ mod tests {
                 hits: AtomicUsize::new(0),
                 responses,
             })
+            .mount(server)
+            .await;
+    }
+
+    async fn mount_responder(
+        server: &wiremock::MockServer,
+        route: &str,
+        responder: impl wiremock::Respond + 'static,
+    ) {
+        use wiremock::Mock;
+        use wiremock::matchers::{method, path};
+        Mock::given(method("POST"))
+            .and(path(route))
+            .respond_with(responder)
             .mount(server)
             .await;
     }
@@ -1786,6 +1863,179 @@ mod tests {
             "{err:?}"
         );
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    /// A loopback server for the nonce-retry race. It answers the first
+    /// request with a `use_dpop_nonce` challenge carrying nonce `n1`,
+    /// whose headers go out at once and whose body goes out only when
+    /// `release` fires, so a test can act in the window where the client
+    /// holds the challenge's nonce and has not read its body. The second
+    /// request is answered with `reply`. `served` yields the `DPoP` header
+    /// of each request.
+    struct HeldChallenge {
+        url: String,
+        release: std::sync::mpsc::Sender<()>,
+        served: std::thread::JoinHandle<Vec<String>>,
+    }
+
+    fn serve_held_challenge(
+        challenge_body: &'static str,
+        reply_body: &'static str,
+    ) -> HeldChallenge {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (release, released) = std::sync::mpsc::channel();
+        let served = std::thread::spawn(move || {
+            let mut proofs = Vec::new();
+            for answer in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                proofs.push(read_dpop_header(&mut stream));
+                if answer == 0 {
+                    write!(
+                        stream,
+                        "HTTP/1.1 400 Bad Request\r\nDPoP-Nonce: n1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        challenge_body.len()
+                    )
+                    .unwrap();
+                    stream.flush().unwrap();
+                    released.recv().unwrap();
+                    stream.write_all(challenge_body.as_bytes()).unwrap();
+                } else {
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply_body}",
+                        reply_body.len()
+                    )
+                    .unwrap();
+                }
+            }
+            proofs
+        });
+        HeldChallenge {
+            url,
+            release,
+            served,
+        }
+    }
+
+    /// Reads one request off `stream` and returns its `DPoP` header.
+    fn read_dpop_header(stream: &mut std::net::TcpStream) -> String {
+        use std::io::Read;
+        let mut request = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let read = stream.read(&mut chunk).unwrap();
+            assert!(read > 0, "the client closed before finishing its request");
+            request.extend_from_slice(&chunk[..read]);
+            let text = String::from_utf8_lossy(&request);
+            let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                continue;
+            };
+            let header = |name: &str| {
+                head.lines().find_map(|line| {
+                    let (field, value) = line.split_once(':')?;
+                    field
+                        .eq_ignore_ascii_case(name)
+                        .then(|| value.trim().to_owned())
+                })
+            };
+            let length: usize = header("content-length").map_or(0, |value| value.parse().unwrap());
+            if body.len() >= length {
+                return header("dpop").expect("request carries a DPoP header");
+            }
+        }
+    }
+
+    /// The claims of a proof, from the `DPoP` header's value.
+    fn proof_payload(proof: &str) -> serde_json::Value {
+        decode_jwt_segment(proof.split('.').nth(1).unwrap())
+    }
+
+    /// What a client that has just seen `INVALID_AUTH_HEADER` does to the
+    /// key a mint is using: waits until the mint has recorded the held
+    /// challenge's nonce, empties the slot, then lets the challenge's body
+    /// go.
+    async fn clear_nonce_then_release(key: DpopKey, release: std::sync::mpsc::Sender<()>) {
+        while key.nonce().is_none() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        key.clear_nonce();
+        release.send(()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn nonce_retry_signs_with_the_challenge_nonce_even_if_the_slot_is_cleared() {
+        // A client that clears the nonce on a resource server's refusal
+        // can empty the shared slot between the challenge and its retry;
+        // the retry must carry the nonce the challenge delivered anyway.
+        let server = serve_held_challenge(
+            r#"{"error":"use_dpop_nonce","error_description":"authorization server requires nonce in DPoP proof"}"#,
+            r#"{"access_token":"00DXX!ACCESS","instance_url":"https://my-org.my.salesforce.com","token_type":"DPoP"}"#,
+        );
+        let key = dpop_key();
+        let http = token_client_builder().build().unwrap();
+        let (token, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                exchange(
+                    &http,
+                    &server.url,
+                    &[("grant_type", "client_credentials")],
+                    ClientAuth::Form,
+                    GrantReplay::Safe,
+                    Some(&key),
+                ),
+                clear_nonce_then_release(key.clone(), server.release.clone()),
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(token.unwrap().access_token, "00DXX!ACCESS");
+        let proofs = server.served.join().unwrap();
+        assert_eq!(proofs.len(), 2);
+        assert_eq!(proof_payload(&proofs[0]).get("nonce"), None);
+        assert_eq!(proof_payload(&proofs[1])["nonce"], "n1");
+    }
+
+    /// Answers with an OAuth error whose description quotes the `DPoP`
+    /// header of the request it answers.
+    struct EchoProof;
+
+    impl wiremock::Respond for EchoProof {
+        fn respond(&self, request: &wiremock::Request) -> wiremock::ResponseTemplate {
+            let proof = request.headers.get(DPOP_HEADER).unwrap().to_str().unwrap();
+            wiremock::ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                "error": "invalid_dpop_proof",
+                "error_description": format!("proof {proof} was rejected"),
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn an_oauth_error_description_is_scrubbed_of_the_proof_the_request_sent() {
+        let server = wiremock::MockServer::start().await;
+        mount_responder(&server, "/services/oauth2/token", EchoProof).await;
+        let key = dpop_key();
+        let err = dpop_exchange(&server, GrantReplay::Safe, &key)
+            .await
+            .unwrap_err();
+        let proof = server.received_requests().await.unwrap()[0]
+            .headers
+            .get(DPOP_HEADER)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        match err {
+            AuthError::OAuth {
+                error_description: Some(description),
+                ..
+            } => {
+                assert_eq!(description, "proof [redacted] was rejected");
+                assert!(!description.contains(&proof), "{description}");
+            }
+            other => panic!("expected an OAuth error with a description, got {other:?}"),
+        }
     }
 
     #[tokio::test]
@@ -2142,11 +2392,10 @@ mod tests {
         wiremock::ResponseTemplate::new(400).set_body_bytes(body.as_bytes())
     }
 
+    const FORM_NONCE_CHALLENGE_BODY: &str = "error=use_dpop_nonce&error_description=authorization%20server%20requires%20nonce%20in%20DPoP%20proof";
+
     fn form_nonce_challenge() -> wiremock::ResponseTemplate {
-        form_error(
-            "error=use_dpop_nonce&error_description=authorization%20server%20requires%20nonce%20in%20DPoP%20proof",
-        )
-        .insert_header(DPOP_NONCE_HEADER, "n1")
+        form_error(FORM_NONCE_CHALLENGE_BODY).insert_header(DPOP_NONCE_HEADER, "n1")
     }
 
     async fn dpop_revoke(server: &wiremock::MockServer, key: &DpopKey) -> AuthResult<()> {
@@ -2180,6 +2429,43 @@ mod tests {
         }
         assert_eq!(proof_claims(&requests[0]).get("nonce"), None);
         assert_eq!(proof_claims(&requests[1])["nonce"], "n1");
+    }
+
+    #[tokio::test]
+    async fn bound_revoke_nonce_retry_signs_with_the_challenge_nonce_even_if_the_slot_is_cleared() {
+        let server = serve_held_challenge(FORM_NONCE_CHALLENGE_BODY, "");
+        let key = dpop_key();
+        let http = token_client_builder().build().unwrap();
+        let (revoked, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                revoke_bound_token(&http, &server.url, REVOKED_TOKEN, &key),
+                clear_nonce_then_release(key.clone(), server.release.clone()),
+            )
+        })
+        .await
+        .unwrap();
+        revoked.unwrap();
+        let proofs = server.served.join().unwrap();
+        assert_eq!(proofs.len(), 2);
+        assert_eq!(proof_payload(&proofs[0]).get("nonce"), None);
+        assert_eq!(proof_payload(&proofs[1])["nonce"], "n1");
+    }
+
+    #[tokio::test]
+    async fn bound_revoke_scrubs_the_proof_from_an_error_description() {
+        let server = wiremock::MockServer::start().await;
+        mount_responder(&server, REVOKE_PATH, EchoProof).await;
+        let key = dpop_key();
+        let err = dpop_revoke(&server, &key).await.unwrap_err();
+        match err {
+            AuthError::OAuth {
+                error_description, ..
+            } => assert_eq!(
+                error_description.as_deref(),
+                Some("proof [redacted] was rejected")
+            ),
+            other => panic!("expected an OAuth error, got {other:?}"),
+        }
     }
 
     #[tokio::test]

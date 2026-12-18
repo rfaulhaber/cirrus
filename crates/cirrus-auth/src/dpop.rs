@@ -147,6 +147,36 @@ impl DpopKey {
         url: &Url,
         access_token: Option<&str>,
     ) -> AuthResult<String> {
+        self.proof_and_nonce(method, url, access_token)
+            .map(|(proof, _)| proof)
+    }
+
+    /// Signs a proof as [`proof`](Self::proof) does and also returns the
+    /// nonce it carries, `None` when the key held none.
+    ///
+    /// The nonce is read once, so it is the one in the proof even while
+    /// another clone of the key changes the slot. Pass it to
+    /// [`clear_nonce_if`](Self::clear_nonce_if) when the server refuses
+    /// the proof.
+    pub fn proof_and_nonce(
+        &self,
+        method: &Method,
+        url: &Url,
+        access_token: Option<&str>,
+    ) -> AuthResult<(String, Option<String>)> {
+        let nonce = self.nonce();
+        let proof = self.proof_with_nonce(method, url, access_token, nonce.as_deref())?;
+        Ok((proof, nonce))
+    }
+
+    /// Signs a proof that carries exactly `nonce`, whatever the key holds.
+    pub(crate) fn proof_with_nonce(
+        &self,
+        method: &Method,
+        url: &Url,
+        access_token: Option<&str>,
+        nonce: Option<&str>,
+    ) -> AuthResult<String> {
         let mut htu = url.clone();
         htu.set_query(None);
         htu.set_fragment(None);
@@ -157,7 +187,7 @@ impl DpopKey {
             "htu": htu.as_str(),
             "iat": unix_now()?,
         });
-        if let Some(nonce) = self.nonce() {
+        if let Some(nonce) = nonce {
             claims["nonce"] = nonce.into();
         }
         if let Some(token) = access_token {
@@ -183,9 +213,9 @@ impl DpopKey {
     }
 
     /// Records the `DPoP-Nonce` header of a response, replacing the nonce
-    /// held. Returns whether it stored one: a header whose value is
+    /// held, and returns the nonce it stored: a header whose value is
     /// non-empty text. A response without the header, or with an empty or
-    /// non-text value, leaves the nonce unchanged and returns `false`.
+    /// non-text value, leaves the nonce unchanged and returns `None`.
     ///
     /// Call this on every response from a Salesforce token endpoint, the
     /// only place a nonce is issued: a resource server never sends one.
@@ -200,22 +230,39 @@ impl DpopKey {
     // My Domain issued the same one for a key, REST and SOAP accepted it
     // (`rest.dpop.token-endpoint-nonce`, `soap.envelope-proof.with-nonce`),
     // and no resource response carried a `DPoP-Nonce`.
-    pub fn observe_nonce_from(&self, headers: &HeaderMap) -> bool {
-        match headers
+    pub fn observe_nonce_from(&self, headers: &HeaderMap) -> Option<String> {
+        let nonce = headers
             .get(DPOP_NONCE_HEADER)
             .and_then(|value| value.to_str().ok())
-        {
-            Some(nonce) if !nonce.is_empty() => {
-                *self.slot() = Some(nonce.to_owned());
-                true
-            }
-            _ => false,
-        }
+            .filter(|nonce| !nonce.is_empty())?;
+        *self.slot() = Some(nonce.to_owned());
+        Some(nonce.to_owned())
     }
 
-    /// Forgets the nonce, so the next proof carries none.
+    /// Forgets the nonce, so the next proof carries none, whatever the
+    /// nonce is.
+    ///
+    /// Clones share the slot, so a caller that has seen a proof refused
+    /// should use [`clear_nonce_if`](Self::clear_nonce_if): a mint that
+    /// finished since may already have stored a fresh nonce, which an
+    /// unconditional clear throws away.
     pub fn clear_nonce(&self) {
         *self.slot() = None;
+    }
+
+    /// Forgets the nonce only when it is `stale`, and returns whether it
+    /// did. A slot that holds another nonce, or none, is left alone.
+    ///
+    /// `stale` is the nonce the refused proof carried, from
+    /// [`proof_and_nonce`](Self::proof_and_nonce).
+    pub fn clear_nonce_if(&self, stale: &str) -> bool {
+        let mut slot = self.slot();
+        if slot.as_deref() == Some(stale) {
+            *slot = None;
+            true
+        } else {
+            false
+        }
     }
 
     /// The nonce the next proof will carry, if the key has observed one.
@@ -634,32 +681,102 @@ mod tests {
         assert_eq!(decode(&token_proof(&key)).1.get("nonce"), None);
     }
 
-    #[test]
-    fn observing_a_nonce_reports_whether_one_was_stored() {
-        let key = DpopKey::from_pem_bytes(EC_PEM).unwrap();
+    fn nonce_headers(nonce: &str) -> HeaderMap {
         let mut headers = HeaderMap::new();
-        assert!(!key.observe_nonce_from(&headers));
+        headers.insert(DPOP_NONCE_HEADER, HeaderValue::from_str(nonce).unwrap());
+        headers
+    }
+
+    #[test]
+    fn observing_a_nonce_returns_the_nonce_it_stored() {
+        let key = DpopKey::from_pem_bytes(EC_PEM).unwrap();
+        assert_eq!(key.observe_nonce_from(&HeaderMap::new()), None);
         assert_eq!(key.nonce(), None);
 
-        headers.insert(DPOP_NONCE_HEADER, HeaderValue::from_static("n1"));
-        assert!(key.observe_nonce_from(&headers));
+        assert_eq!(
+            key.observe_nonce_from(&nonce_headers("n1")).as_deref(),
+            Some("n1")
+        );
         assert_eq!(key.nonce().as_deref(), Some("n1"));
     }
 
     #[test]
     fn an_empty_or_non_text_nonce_is_ignored() {
         let key = DpopKey::from_pem_bytes(EC_PEM).unwrap();
+        assert!(key.observe_nonce_from(&nonce_headers("n1")).is_some());
+
+        assert_eq!(key.observe_nonce_from(&nonce_headers("")), None);
+        assert_eq!(key.nonce().as_deref(), Some("n1"));
+
         let mut headers = HeaderMap::new();
-        headers.insert(DPOP_NONCE_HEADER, HeaderValue::from_static("n1"));
-        assert!(key.observe_nonce_from(&headers));
-
-        headers.insert(DPOP_NONCE_HEADER, HeaderValue::from_static(""));
-        assert!(!key.observe_nonce_from(&headers));
-        assert_eq!(key.nonce().as_deref(), Some("n1"));
-
         headers.insert(DPOP_NONCE_HEADER, HeaderValue::from_bytes(&[0xff]).unwrap());
-        assert!(!key.observe_nonce_from(&headers));
+        assert_eq!(key.observe_nonce_from(&headers), None);
         assert_eq!(key.nonce().as_deref(), Some("n1"));
+    }
+
+    #[test]
+    fn clear_nonce_if_clears_a_matching_nonce() {
+        let key = DpopKey::from_pem_bytes(EC_PEM).unwrap();
+        key.observe_nonce_from(&nonce_headers("n1"));
+        assert!(key.clear_nonce_if("n1"));
+        assert_eq!(key.nonce(), None);
+    }
+
+    #[test]
+    fn clear_nonce_if_leaves_a_different_nonce_alone() {
+        let key = DpopKey::from_pem_bytes(EC_PEM).unwrap();
+        key.observe_nonce_from(&nonce_headers("n2"));
+        assert!(!key.clear_nonce_if("n1"));
+        assert_eq!(key.nonce().as_deref(), Some("n2"));
+    }
+
+    #[test]
+    fn clear_nonce_if_leaves_an_empty_slot_alone() {
+        let key = DpopKey::from_pem_bytes(EC_PEM).unwrap();
+        assert!(!key.clear_nonce_if("n1"));
+        assert_eq!(key.nonce(), None);
+    }
+
+    #[test]
+    fn clear_nonce_if_acts_on_the_slot_the_clones_share() {
+        let key = DpopKey::from_pem_bytes(EC_PEM).unwrap();
+        let clone = key.clone();
+        key.observe_nonce_from(&nonce_headers("n1"));
+        assert!(clone.clear_nonce_if("n1"));
+        assert_eq!(key.nonce(), None);
+    }
+
+    #[test]
+    fn proof_and_nonce_returns_the_nonce_the_proof_carries() {
+        let key = DpopKey::from_pem_bytes(EC_PEM).unwrap();
+        let url = Url::parse(TOKEN_URL).unwrap();
+
+        let (proof, nonce) = key.proof_and_nonce(&Method::POST, &url, None).unwrap();
+        assert_eq!(nonce, None);
+        assert_eq!(decode(&proof).1.get("nonce"), None);
+
+        key.observe_nonce_from(&nonce_headers("n1"));
+        let (proof, nonce) = key.proof_and_nonce(&Method::POST, &url, None).unwrap();
+        assert_eq!(nonce.as_deref(), Some("n1"));
+        assert_eq!(decode(&proof).1["nonce"], "n1");
+    }
+
+    #[test]
+    fn proof_with_nonce_signs_the_given_nonce_whatever_the_slot_holds() {
+        let key = DpopKey::from_pem_bytes(EC_PEM).unwrap();
+        let url = Url::parse(TOKEN_URL).unwrap();
+        key.observe_nonce_from(&nonce_headers("held"));
+
+        let proof = key
+            .proof_with_nonce(&Method::POST, &url, None, Some("given"))
+            .unwrap();
+        assert_eq!(decode(&proof).1["nonce"], "given");
+
+        let proof = key
+            .proof_with_nonce(&Method::POST, &url, None, None)
+            .unwrap();
+        assert_eq!(decode(&proof).1.get("nonce"), None);
+        assert_eq!(key.nonce().as_deref(), Some("held"));
     }
 
     #[test]
