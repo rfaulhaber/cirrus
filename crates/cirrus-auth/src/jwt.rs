@@ -364,9 +364,10 @@ impl JwtAuthBuilder {
     /// with it.
     ///
     /// Use one key per app and user, loaded the same way in every process
-    /// that serves them. Salesforce keeps one JWT Bearer session per user
-    /// and binds it to the key of the latest grant, so a process with a
-    /// different key takes the session from the others on every mint.
+    /// that serves them. In testing, Salesforce kept one JWT Bearer
+    /// session per user and bound it to the key of the latest grant, so a
+    /// process with a different key took the session from the others on
+    /// every mint.
     pub fn dpop(mut self, key: DpopKey) -> Self {
         self.dpop = Some(key);
         self

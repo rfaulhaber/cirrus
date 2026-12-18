@@ -5,10 +5,10 @@
 //! a proof signed by it. [`DpopKey`] is that key, loaded from PEM, with
 //! its public JWK and RFC 7638 thumbprint computed once.
 //!
-//! The key binds every token a flow mints, and Salesforce re-binds a
-//! user's JWT Bearer session to whichever key minted last. Every process
-//! that uses one app and user must therefore load the same key, or each
-//! mint in one process invalidates the token the others hold.
+//! The key binds every token a flow mints. In testing, Salesforce
+//! re-bound a user's JWT Bearer session to whichever key minted last, so
+//! every process that uses one app and user should load the same key, or
+//! each mint in one process may invalidate the token the others hold.
 //!
 //! Only P-256 (ES256) and RSA (RS256) keys are accepted, as PKCS#8
 //! (`PRIVATE KEY`) or PKCS#1 (`RSA PRIVATE KEY`) PEM. The public key

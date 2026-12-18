@@ -4,8 +4,8 @@
 //! Salesforce's `/services/oauth2/token` endpoint, which answers the
 //! first proof with a `use_dpop_nonce` challenge, then signs the sign-out
 //! request with the same key. They use the dedicated DPoP app, not the
-//! bearer app the other modules mint from, and skip when its three
-//! variables are unset. See `common.rs` for the contract.
+//! bearer app the other modules mint from, and skip when none of its
+//! three variables is set. See `common.rs` for the contract.
 //!
 //! No assertion prints a token: the checks are on success and on length.
 //!

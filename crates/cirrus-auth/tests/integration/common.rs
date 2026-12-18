@@ -286,8 +286,8 @@ impl DpopConfig {
     /// A JWT bearer session for the DPoP app, binding its tokens to the
     /// key at `dpop_key_path`.
     ///
-    /// Every test must load that same key: Salesforce keeps one JWT
-    /// bearer session per user and re-binds it to the key of the latest
+    /// Every test must load that same key: in testing, Salesforce kept one
+    /// JWT bearer session per user and re-bound it to the key of the latest
     /// grant, so a test with a key of its own would unbind the others'.
     pub(crate) fn jwt_auth(&self) -> JwtAuth {
         let key = DpopKey::from_pem_file(self.dpop_key_path.as_str()).unwrap_or_else(|e| {

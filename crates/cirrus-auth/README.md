@@ -184,15 +184,15 @@ With a key set, every token request carries a proof, a `400 use_dpop_nonce` chal
 
 A P-256 key signs with ES256 and an RSA key with RS256, as PKCS#8 (`PRIVATE KEY`) or, for RSA, PKCS#1 (`RSA PRIVATE KEY`). A SEC1 `EC PRIVATE KEY` is refused with the `openssl pkcs8` command that converts it. The public key needs no registration with Salesforce, because every proof carries it. `Debug` on a key, a flow or a builder prints the algorithm and thumbprint, never key material.
 
-Use one key per app and user, loaded the same way in every process. Salesforce keeps one JWT Bearer session per user and re-binds it to the key of the latest grant, so a process with a different key takes the session from the others on every mint.
+Use one key per app and user, loaded the same way in every process. In testing, Salesforce kept one JWT Bearer session per user and re-bound it to the key of the latest grant, so a process with a different key took the session from the others on every mint.
 
 Flow specifics:
 
-- **Web Server**: `start` sends the key's thumbprint as `dpop_jkt`, and a `PendingExchange` records it, so `complete` refuses a pending that another key, or none, started with `AuthError::FlowMismatch`. `refresh_auth` hands the key on to the `RefreshTokenAuthBuilder`.
+- **Web Server**: `start` sends the key's thumbprint as `dpop_jkt` and folds it into the `PendingExchange`'s digest, so `complete` refuses a pending that another key, or none, started with `AuthError::FlowMismatch`. `refresh_auth` hands the key on to the `RefreshTokenAuthBuilder`.
 - **Refresh Token**: a session given a key upgrades a bearer refresh token to DPoP on its next refresh grant.
 - **Token Exchange**: a `TokenExchangeSession` carries no key, so keep it to sign the session's API requests and hand it to the `RefreshTokenAuthBuilder::dpop` of a session built from the refresh token.
 
-`revoke_bound_token(&client, base_url, token, &key)` revokes a bound token with a proof and answers a nonce challenge once. Give it the org's My Domain or instance URL: `login.salesforce.com` redirects a revoke to the org's pod instead of performing it. `RefreshTokenAuth::revoke` does this for a session with a key, and `WebServerFlow::revoke` and `TokenExchangeFlow::revoke` sign with theirs, so a DPoP flow's `login_url` should be the My Domain.
+`revoke_bound_token(&client, base_url, token, &key)` revokes a bound token with a proof and answers a nonce challenge once. Give it the org's My Domain or instance URL: in testing, `login.salesforce.com` answered a revoke without a proof with a redirect to the org's pod, and a proof sent there was not tried. `RefreshTokenAuth::revoke` does this for a session with a key, and `WebServerFlow::revoke` and `TokenExchangeFlow::revoke` sign with theirs, so a DPoP flow's `login_url` should be the My Domain.
 
 ## Errors
 
@@ -201,11 +201,11 @@ token-endpoint errors, missing or unusable builder fields, transport
 failures, and malformed responses. Failures a caller usually wants to
 branch on have their own variants — `StateMismatch` (a forged or crossed
 callback), `FlowMismatch` (a pending completed on a differently configured
-flow), `InstanceUrlMismatch` (wrong org), `TokenTypeMismatch` (a DPoP flow was
-issued an unbound token), `UnexpectedResponse` (a non-OAuth error body),
-`InvalidArgument` (a value a flow cannot use: the shared login hosts on the
-client-credentials builder, a PEM that holds no private key, a secret
-alongside a client-assertion key, an oversized
+flow), `InstanceUrlMismatch` (wrong org), `TokenTypeMismatch` (a DPoP flow
+was issued an unbound token), `UnexpectedResponse` (a non-OAuth
+error body), `InvalidArgument` (a value a flow cannot use: the shared
+login hosts on the client-credentials builder, a PEM that holds no private
+key, a secret alongside a client-assertion key, an oversized
 `subject_token`), `InsecureLoginUrl`, `Signing`, `Randomness`,
 `HttpClient` (a client that could not be built, as distinct from `Http`, a
 request that failed) — so no one has to match on message text. `OAuth`
@@ -317,14 +317,14 @@ at `TRACE`.
 
 ## Crypto backend
 
-JWT assertions and DPoP proofs are signed through jsonwebtoken's aws-lc-rs
-backend directly rather than its process-global crypto provider. A build
-that also enables jsonwebtoken's `rust_crypto` feature for its own purposes
-therefore does not affect token minting here, although jsonwebtoken itself
-requires exactly one backend or an explicitly installed provider for its own
-`encode` and `decode`. For the same reason aws-lc-rs stays in the build
-under the `rustls-no-provider` feature: that feature decides which crypto
-provider TLS uses, and the signing here uses aws-lc-rs regardless.
+JWT assertions and DPoP proofs are signed through jsonwebtoken's aws-lc-rs backend directly
+rather than its process-global crypto provider. A build that also enables
+jsonwebtoken's `rust_crypto` feature for its own purposes therefore does not
+affect token minting here, although jsonwebtoken itself requires exactly one
+backend or an explicitly installed provider for its own `encode` and
+`decode`. For the same reason aws-lc-rs stays in the build under the
+`rustls-no-provider` feature: that feature decides which crypto provider TLS
+uses, and the signing here uses aws-lc-rs regardless.
 
 `cirrus` carries a `From<AuthError> for CirrusError` impl, so REST call
 sites that need an auth token can use `?` and surface the failure as
